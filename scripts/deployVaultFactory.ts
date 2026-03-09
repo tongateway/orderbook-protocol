@@ -1,48 +1,54 @@
-import { toNano } from '@ton/core';
 import { NetworkProvider } from '@ton/blueprint';
 import { VaultFactory } from '../wrappers/VaultFactory';
 import { compile } from '@ton/blueprint';
-import { GAS_STORAGE, GAS_VAULT_FACTORY_INIT, GAS_EXCESS } from '../tests/Helper';
+import { GAS_STORAGE, GAS_EXCESS } from '../tests/Helper';
 
 /**
- * Example script to deploy VaultFactory
- * 
- * This script deploys a new VaultFactory contract with:
- * - Vault3 as the vault implementation
- * - Order as the order implementation
- * - FeeCollector as the fee collector implementation
- * 
- * You can change the vault version (Vault, Vault2, Vault3) by modifying the compile call
+ * Deploy VaultFactory contract.
+ *
+ * Two separate factories are needed:
+ * - Jetton VaultFactory: creates jetton vaults (uses VaultJetton code)
+ * - TON VaultFactory: creates TON vaults (uses VaultTon code)
  */
 export async function run(provider: NetworkProvider) {
-    // ============================================
-    // EXAMPLE: Deploy VaultFactory
-    // ============================================
-    // Uncomment to deploy a new VaultFactory:
-    
-    // Compile contracts
-    const vaultCode = await compile('Vault'); // You can change to 'Vault' or 'Vault2'
     const orderCode = await compile('Order');
     const feeCollectorCode = await compile('FeeCollector');
-    const vaultFactoryCode = await compile('VaultFactory');
-    
-    // Create and deploy VaultFactory
-    const vaultFactory = provider.open(VaultFactory.createFromConfig({
-        vaultCode: vaultCode,
+
+    // ============================================
+    // OPTION 1: Deploy Jetton VaultFactory
+    // ============================================
+    const vaultJettonCode = await compile('VaultJetton');
+
+    const jettonVaultFactory = provider.open(VaultFactory.createFromConfig({
+        vaultCode: vaultJettonCode,
         orderCode: orderCode,
         feeCollectorCode: feeCollectorCode,
-    }, vaultFactoryCode));
-    
-    // Deploy with gas + excess (excess will be returned)
-    await vaultFactory.sendDeploy(
-        provider.sender(),
-        GAS_VAULT_FACTORY_INIT + GAS_STORAGE + GAS_EXCESS
-    );
-    
-    // Wait for deployment to complete
-    await provider.waitForDeploy(vaultFactory.address);
-    
-    console.log('VaultFactory deployed at:', vaultFactory.address.toString());
-    console.log('You can now use this address to create vaults');
-}
+    }, await compile('VaultFactory')));
 
+    await jettonVaultFactory.sendDeploy(
+        provider.sender(),
+        GAS_STORAGE + GAS_EXCESS,
+    );
+
+    await provider.waitForDeploy(jettonVaultFactory.address);
+    console.log('Jetton VaultFactory deployed at:', jettonVaultFactory.address.toString());
+
+    // ============================================
+    // OPTION 2: Deploy TON VaultFactory
+    // ============================================
+    // const vaultTonCode = await compile('VaultTon');
+    //
+    // const tonVaultFactory = provider.open(VaultFactory.createFromConfig({
+    //     vaultCode: vaultTonCode,
+    //     orderCode: orderCode,
+    //     feeCollectorCode: feeCollectorCode,
+    // }, await compile('VaultFactory')));
+    //
+    // await tonVaultFactory.sendDeploy(
+    //     provider.sender(),
+    //     GAS_STORAGE + GAS_EXCESS,
+    // );
+    //
+    // await provider.waitForDeploy(tonVaultFactory.address);
+    // console.log('TON VaultFactory deployed at:', tonVaultFactory.address.toString());
+}

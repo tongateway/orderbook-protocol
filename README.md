@@ -1,171 +1,222 @@
 # order-book
 
-A decentralized order book system for TON blockchain that enables peer-to-peer token exchanges (jetton-jetton, TON-jetton, jetton-TON) with slippage protection, fee management, and order matching capabilities.
+A decentralized order book system on the TON blockchain for peer-to-peer token exchanges (jetton ↔ jetton, TON ↔ jetton) with slippage protection, fee management, and order matching capabilities.
 
-## Project structure
+## Table of Contents
 
--   `contracts` - source code of all the smart contracts of the project and their dependencies.
-    -   `contracts/utils` - shared utilities and helper functions used across contracts
--   `wrappers` - wrapper classes (implementing `Contract` from ton-core) for the contracts, including any [de]serialization primitives and compilation functions.
--   `tests` - tests for the contracts.
--   `scripts` - scripts used by the project, mainly the deployment scripts.
+- [Project Structure](#project-structure)
+- [Architecture](#architecture)
+- [Core Contracts](#core-contracts)
+- [Utility Modules](#utility-modules)
+- [Precision Constants](#precision-constants)
+- [Fee Structure](#fee-structure)
+- [Slippage Protection](#slippage-protection)
+- [Bounce Handling](#bounce-handling)
+- [Exchange Flow](#exchange-flow)
+- [TypeScript Wrappers](#typescript-wrappers)
+- [Scripts](#scripts)
+- [Testing](#testing)
+- [Deployed Contracts](#deployed-contracts)
+- [Development](#development)
+- [Contributing](#contributing)
+
+## Project Structure
+
+```
+contracts/              Smart contracts (Tolk)
+  utils/                Shared utilities (errors, opcodes, fees, types, messages, fee_calc)
+wrappers/               TypeScript wrappers implementing Contract from @ton/core
+tests/                  Test suites (Jest + @ton/sandbox)
+scripts/                Deployment and interaction scripts (Blueprint)
+  helpers/              Shared script utilities (API client)
+```
 
 ## Architecture
 
 ![Exchange Contracts Architecture](./Exchange_contracts.jpg)
 
-The order book system consists of several key smart contracts with a modular, utility-based architecture:
+The system consists of four core contracts with a modular utility-based architecture:
 
-### Core Contracts
+```
+VaultFactory ──creates──► Vault (VaultJetton / VaultTon)
+                              │
+                              ├── creates ──► Order
+                              ├── sends fees ──► FeeCollector
+                              └── transfers tokens to matched orders
+```
 
-- **Order** (`order.tolk`) - Represents a single trading order with exchange parameters (amount, price rate, slippage). Handles order matching, validation, and closing. Uses utility functions from `messages.tolk` and `fee_calc.tolk` for simplified message handling and fee calculations.
+Two separate **VaultFactory** instances are deployed — one compiled with `VaultJetton` code (for jetton vaults) and one with `VaultTon` code (for TON vaults). Each factory produces vaults of its respective type.
 
-- **Vault** (`vault.tolk`, `vault2.tolk`, `vault3.tolk`, `vault_ton.tolk`) - Token storage contract that holds user funds for orders. Supports both TON and jetton deposits. Different versions handle jetton wallet address calculation differently:
-  - `vault.tolk` - Standard jetton vault (version 1)
-  - `vault2.tolk` - Alternative jetton wallet calculation (version 2)
-  - `vault3.tolk` - Alternative jetton wallet calculation (version 3)
-  - `vault_ton.tolk` - TON-native vault for TON/jetton exchanges
+## Core Contracts
 
-- **VaultFactory** (`vault_factory.tolk`) - Factory contract for creating and managing vault instances. Handles vault deployment with different versions.
+### Order (`order.tolk`)
 
-- **FeeCollector** (`fee_collector.tolk`) - Collects and manages matcher fees from successful order matches. Uses utility functions from `messages.tolk` for simplified message handling.
+Represents a single trading order with exchange parameters.
 
-### Utility Modules
+**Storage:**
 
-The project uses a modular utility system for code reusability and maintainability:
+| Field | Type | Description |
+|-------|------|-------------|
+| owner | address | Order creator |
+| vault | address | Vault holding funds for this order |
+| oppositeVault | address | Vault of the counter-party token |
+| feeInfo | Cell\<FeeInfo\>? | Provider and matcher fee configuration |
+| exchangeInfo | Cell\<ExchangeInfo\> | Amount, priceRate, slippage, jetton info |
+| createdAt | uint32 | Creation timestamp |
+| closeFlag | bool | Whether the order has been closed |
 
-- **`utils/messages.tolk`** - Centralized message sending utilities:
-  - `sendSimpleMessage` - Simple messages without bounce
-  - `sendBouncedMessage` - Messages with rich bounce for recoverable operations
-  - `sendJettonTransfer` - Jetton transfer helper
-  - `sendFeeToCollector` - Send fees to fee collector
-  - `sendFeeToProvider` - Send fees to provider
+**Operations:**
 
-- **`utils/fee_calc.tolk`** - Fee calculation utilities:
-  - `calculateFees` - Calculate provider and matcher fees from amount
-  - `addFeesToRate` - Add fees to price rate for slippage validation
+| Opcode | Name | Description |
+|--------|------|-------------|
+| `0x2d0e1e1b` | InitOrder | Initialize with amount, priceRate, slippage, feeInfo |
+| `0x47ff7e25` | MatchOrder | Initiate matching (called by matcher) |
+| `0xdfe29f63` | InternalMatchOrder | Internal matching with slippage/fee validation (from vault) |
+| `0x55feb42a` | SuccessMatch | Confirm match and update state |
+| `0x52e80bac` | CloseOrder | Close order and return remaining funds |
 
-- **`utils/types.tolk`** - Shared type definitions:
-  - `JettonInfo` - Jetton information structure
-  - `FeeInfo` - Fee configuration structure
-  - `TransferAddresses` - Address structure for transfers
+### VaultJetton (`vault_jetton.tolk`)
 
-- **`utils/fees.tolk`** - Gas constants for all contract operations
+Holds jetton tokens and manages jetton-based order creation and transfers.
 
-- **`utils/errors.tolk`** - Error code constants
+**Storage:**
 
-- **`utils/op_codes.tolk`** - Operation code constants
+| Field | Type | Description |
+|-------|------|-------------|
+| jettonWalletAddress | address? | Associated jetton wallet address |
+| vault_factory | address | Parent factory |
+| codesInfo | Cell\<CodesInfo\> | Order + FeeCollector compiled code |
+| fromJetton | Cell\<JettonInfo\>? | Jetton minter info |
+| randomHash | uint256 | Random hash for vault uniqueness |
+| amount | coins | Total deposited amount |
 
-- **`utils/generate_addresses.tolk`** - Address generation utilities for orders and fee collectors
+### VaultTon (`vault_ton.tolk`)
 
-### Key Features
+Holds native TON and manages TON-based order creation and transfers.
 
-- **Multi-token Support**: Exchange between jettons (jetton-jetton), TON and jettons (TON-jetton, jetton-TON)
-- **Slippage Protection**: Built-in slippage validation to protect users from unfavorable price movements
-- **Fee System**: Dual fee structure with provider fees and matcher fees, calculated using centralized utilities
-- **Order Matching**: Automatic matching of compatible orders with price validation
-- **Partial Fills**: Support for partial order execution
-- **Order Management**: Create, match, and close orders with proper state management
-- **Modular Architecture**: Clean separation of concerns with reusable utility modules
+**Storage:**
 
-### Exchange Flow
+| Field | Type | Description |
+|-------|------|-------------|
+| vault_factory | address | Parent factory |
+| codesInfo | Cell\<CodesInfo\> | Order + FeeCollector compiled code |
+| randomHash | uint256 | Random hash for vault uniqueness |
+| amount | coins | Total deposited amount |
 
-1. User creates a vault for their token (via VaultFactory)
-2. User deposits tokens to vault (via JettonTransferNotification or TonTransfer)
-3. Vault creates an Order contract with exchange parameters
-4. Matcher finds compatible orders and initiates matching
-5. Orders validate price compatibility (with slippage and fees using `fee_calc.tolk` utilities)
-6. Tokens are transferred through vaults with fee deductions (using `messages.tolk` utilities)
-7. Matcher receives fees via FeeCollector
+### VaultFactory (`vault_factory.tolk`)
 
-## How to use
+Factory for deploying vault instances. Each factory is compiled with a specific vault code (VaultJetton or VaultTon).
 
-### Build
+**Operations:**
 
-`npx blueprint build` or `yarn blueprint build`
+| Opcode | Name | Description |
+|--------|------|-------------|
+| `0x2717c4a2` | CreateVault | Deploy a new vault |
 
-### Test
+**Parameters for `sendCreateVault`:**
+- `jettonMaster: Address | null` — jetton minter address (null for TON vaults)
+- `jettonWalletAddress: Address | null` — pre-computed jetton wallet address for the vault
+- `randomHash: bigint | null` — random hash for uniqueness
 
-`npx blueprint test` or `yarn blueprint test`
+### FeeCollector (`fee_collector.tolk`)
 
-### Deploy or run another script
+Per-vault, per-matcher contract that accumulates matcher fees from successful matches.
 
-`npx blueprint run` or `yarn blueprint run`
+**Storage:**
 
-### Add a new contract
+| Field | Type | Description |
+|-------|------|-------------|
+| vault | address | Associated vault |
+| owner | address | Matcher (fee recipient) |
+| amount | coins | Accumulated fees |
 
-`npx blueprint create ContractName` or `yarn blueprint create ContractName`
+**Operations:**
 
-## Contract Details
+| Opcode | Name | Description |
+|--------|------|-------------|
+| `0xfc7532f4` | AddFee | Add fee (called by vault only) |
+| `0xec9a92f6` | WithDraw | Withdraw all fees (called by owner only) |
 
-### Order Contract
+**Address derivation:** FeeCollector addresses are deterministic, computed from `contractAddress(workchain, { code: feeCollectorCode, data: cell(vault, owner, 0) })`. This allows off-chain pre-computation.
 
-The Order contract manages individual trading orders using utility functions for message handling and fee calculations:
+## Utility Modules
 
-- **InitOrder**: Initialize an order with amount, price rate, slippage, and fee info
-- **MatchOrder**: Initiate matching with another order (called by matcher)
-- **InternalMatchOrder**: Internal matching logic with slippage and fee validation (uses `fee_calc.tolk` for fee calculations)
-- **SuccessMatch**: Confirm successful match and update order state
-- **CloseOrder**: Close an order and return remaining funds to owner
+All contracts share a set of utility modules in `contracts/utils/`:
 
-**Key utilities used:**
-- `sendBouncedMessage` from `messages.tolk` for internal order matching
-- `sendSimpleMessage` from `messages.tolk` for vault communication
-- `addFeesToRate` from `fee_calc.tolk` for slippage validation
-- `isWithinSlippage` for price validation
+| Module | Purpose |
+|--------|---------|
+| `messages.tolk` | Message sending: `sendSimpleMessage`, `sendBouncedMessage`, `sendJettonTransfer`, `sendFeeToCollector`, `sendFeeToProvider` |
+| `fee_calc.tolk` | `calculateFees` (provider + matcher fee deduction), `addFeesToRate` (adjust rate for slippage validation) |
+| `types.tolk` | Shared structs: `JettonInfo`, `FeeInfo`, `TransferAddresses` |
+| `generate_addresses.tolk` | Deterministic address generation: `generateOrder`, `generateFeeCollector` |
+| `fees.tolk` | Gas constants for all operations |
+| `errors.tolk` | Error codes |
+| `op_codes.tolk` | Operation codes |
 
-### Vault Contract
+### Error Codes
 
-The Vault contract stores tokens and manages transfers using centralized message utilities:
+| Code | Name | Description |
+|------|------|-------------|
+| 403 | ERR_INVALID_SENDER | Unauthorized sender |
+| 406 | ERR_AMOUNT_NOT_AVAILABLE | Insufficient order amount |
+| 407 | ERR_INVALID_AMOUNT | Invalid amount value |
+| 422 | ERR_INSUFFICIENT_GAS | Not enough gas |
+| 427 | ERR_FORWARD_PAYLOAD_REQUIRED | Missing forward payload |
+| 428 | ERR_FROM_JETTON_REQUIRED | From-jetton info required |
+| 429 | ERR_INVALID_JETTON_WALLET | Jetton wallet mismatch |
+| 430 | ERR_INVALID_SLIPPAGE | Slippage check failed |
+| 431 | ERR_ORDER_ALREADY_INITIALIZED | Double initialization attempt |
+| 432 | ERR_VAULT_ALREADY_HAS_JETTON | Vault jetton already set |
+| 433 | ERR_CLOSE_FLAG | Order already closed |
 
-- **InitVault**: Initialize vault with factory reference and token info
-- **JettonTransferNotification**: Receive jetton deposits and create orders
-- **TonTransfer** (VaultTon only): Receive TON deposits and create orders
-- **VaultJettonTransfer**: Transfer tokens to matched orders with fee calculation (uses `calculateFees` from `fee_calc.tolk`)
-- **CloseOrder**: Close an order and return remaining funds to owner
-- **WithDraw**: Withdraw accumulated fees (called by FeeCollector)
+### Gas Constants
 
-**Key utilities used:**
-- `sendJettonTransfer` from `messages.tolk` for token transfers
-- `sendFeeToCollector` and `sendFeeToProvider` from `messages.tolk` for fee distribution
-- `calculateFees` from `fee_calc.tolk` for fee calculations
-- `calculateJettonWallet` - vault-specific function for jetton wallet address calculation
+| Constant | Value (TON) |
+|----------|-------------|
+| GAS_STORAGE | 0.01 |
+| GAS_MIN_ORDER_STORAGE | 0.003 |
+| GAS_ORDER_FULL_MATCH | 1.0 |
+| GAS_JETTON_WALLET_TRANSFER | 0.05 |
+| GAS_VAULT_FACTORY_CREATE_VAULT | 0.03 |
+| GAS_VAULT_FACTORY_INIT | 0.01 |
+| GAS_VAULT_JETTON_TRANSFER | 0.01883 |
+| GAS_VAULT_TON_TRANSFER | 0.1 |
+| GAS_VAULT_WITHDRAW | 0.004154 |
+| GAS_ORDER_CLOSE_ORDER | 0.05 |
+| GAS_ORDER_INIT | 0.04 |
+| GAS_CREATE_ORDER_JETTON | 0.1 |
+| GAS_FEE_COLLECTOR_WITHDRAW | 0.05 |
+| GAS_FEE_COLLECTOR_ADD_FEE | 0.001 |
 
-**Note:** Different vault versions (`vault.tolk`, `vault2.tolk`, `vault3.tolk`) implement different `calculateJettonWallet` functions to support various jetton wallet implementations.
+## Precision Constants
 
-### VaultFactory Contract
+The system uses two precision bases for on-chain fixed-point arithmetic:
 
-The VaultFactory manages vault creation using utility functions:
+| Constant | Value | Usage |
+|----------|-------|-------|
+| **PRICE_PRECISION** | `10^18` (1e18) | Base unit for `priceRate`. A rate of `PRICE_PRECISION` means 1:1 exchange. `2 * PRICE_PRECISION` means 1 token = 2 counter-tokens. |
+| **SLIPPAGE_PRECISION** | `10^9` (1e9 = 100%) | Base unit for slippage tolerance. `SLIPPAGE_PRECISION * 2 / 100` = 2% slippage. |
 
-- **CreateVault**: Create a new vault instance for a specific token
-- **InitVaultFactory**: Initialize the factory contract
+**Exchange math:**
 
-**Key utilities used:**
-- `sendSimpleMessage` from `messages.tolk` for vault initialization
-
-### FeeCollector Contract
-
-The FeeCollector accumulates matcher fees using message utilities:
-
-- **AddFee**: Add matcher fee from vault (called by vault)
-- **WithDraw**: Withdraw accumulated fees to the owner (called by owner)
-
-**Key utilities used:**
-- `sendSimpleMessage` from `messages.tolk` for vault communication
+```
+anotherGetAmount = mulDivFloor(matchAmount, priceRate, PRICE_PRECISION)
+getAmount        = mulDivFloor(anotherGetAmount, PRICE_PRECISION, priceRate)
+```
 
 ## Fee Structure
 
-The system uses a dual fee model with centralized fee calculation:
+Dual fee model with provider and matcher fees:
 
-- **Provider Fee**: Charged by the vault provider (specified as feeNum/feeDenom ratio)
-- **Matcher Fee**: Charged by the order matcher (specified as matcherFeeNum/matcherFeeDenom ratio)
+- **Provider Fee**: Charged by the vault provider (`feeNum / feeDenom` ratio)
+- **Matcher Fee**: Charged by the order matcher (`matcherFeeNum / matcherFeeDenom` ratio)
 
-Fees are calculated using the `calculateFees` function from `fee_calc.tolk`, which:
-- Calculates both provider and matcher fees from the transfer amount
-- Returns the net transfer amount after fee deductions
-- Handles zero fees gracefully
+Fee calculation (`calculateFees` from `fee_calc.tolk`):
+1. Calculate provider fee and matcher fee from the transfer amount
+2. Return net transfer amount after fee deductions
+3. Handle zero fees gracefully
 
-Fees are deducted during order matching, with matcher fees collected in FeeCollector contracts. Fee rates are set by users when creating orders and are not validated by smart contracts.
+Fees are deducted during order matching. Matcher fees are accumulated in per-vault, per-matcher `FeeCollector` contracts. The matcher can withdraw accumulated fees at any time via `sendWithDraw`.
 
 ## Slippage Protection
 
@@ -173,35 +224,142 @@ Orders include slippage tolerance parameters. During matching:
 
 1. Price rates are adjusted to include fees using `addFeesToRate` from `fee_calc.tolk`
 2. Adjusted rates are compared against original rates with slippage tolerance using `isWithinSlippage`
-3. Matches only proceed if prices are within acceptable ranges (both orders must validate each other's rates)
+3. Both orders must validate each other's rates — the match proceeds only if prices are within acceptable ranges
 
-## Development
+## Bounce Handling
 
-### Prerequisites
+The Order contract implements a two-path bounce handler for `InternalMatchOrder` failures:
 
-- Node.js
-- TON development tools (Blueprint, Tolk compiler)
+### Penalty Path (fatal errors)
 
-### Scripts
+Triggered by errors that indicate a malformed or malicious match attempt. The order burns matcher gas by sending to the zero address:
 
-Available deployment and interaction scripts in `scripts/`:
+- `computePhase == null` — transaction ran out of gas
+- `ERR_INVALID_SLIPPAGE` (430) — price out of range
+- `ERR_CLOSE_FLAG` (433) — order already closed
 
-- `deployVaultFactory.ts` - Deploy the vault factory
-- `createVault.ts` - Create a new vault
-- `createOrder.ts` - Create a new order
-- `matchOrder.ts` - Match two orders
-- `closeOrder.ts` - Close an order
+### Non-Penalty Path (recoverable errors)
 
-### Testing
+Triggered by non-fatal errors (e.g., `ERR_AMOUNT_NOT_AVAILABLE` 406). The order restores its amount and sends `OP_CODE_RETURN_MATCHER_FAILED` back to the matcher, allowing retry.
 
-Comprehensive test suite covers:
+## Exchange Flow
 
-- Order creation and matching
-- Slippage validation
-- Fee calculations
-- Edge cases and error handling
-- Integration tests for full exchange flows
+```
+1. Deploy VaultFactory    ──►  VaultFactory (with VaultJetton or VaultTon code)
+2. Create Vault           ──►  VaultFactory.sendCreateVault(jettonMaster, jettonWalletAddress, randomHash)
+3. Deposit + Create Order ──►  Send jettons/TON to vault → vault auto-creates Order
+4. Match Orders           ──►  Matcher calls order1.sendMatchOrder(anotherOrderOwner, createdAt, amount)
+5. Internal Match         ──►  order1 → vault → order2 (InternalMatchOrder with slippage validation)
+6. Success Match          ──►  order2 → vault → order1 (SuccessMatch with token transfer + fee deduction)
+7. Fees                   ──►  Vault sends fees to FeeCollector and provider
+8. Close Order            ──►  Owner calls order.sendCloseOrder() → remaining funds returned
+9. Withdraw Fees          ──►  Matcher calls feeCollector.sendWithDraw()
+```
 
+## TypeScript Wrappers
+
+All wrappers are in `wrappers/` and implement the `Contract` interface from `@ton/core`:
+
+| Wrapper | File | Description |
+|---------|------|-------------|
+| Order | `Order.ts` | Create orders, match, close, getData |
+| VaultJetton | `VaultJetton.ts` | Jetton vault interactions |
+| VaultTon | `VaultTon.ts` | TON vault interactions |
+| VaultFactory | `VaultFactory.ts` | Create vaults via factory |
+| FeeCollector | `MatcherFeeCollector.ts` | Withdraw fees, getData |
+| JettonWallet | `JettonWallet.ts` | Jetton wallet interactions (createOrder via transfer) |
+| JettonMinter | `JettonMinter.ts` | Jetton minter interactions |
+| HighloadWalletV3 | `HighloadWalletV3.ts` | Highload wallet for batch operations (up to 254 messages per tx) |
+| HighloadQueryId | `HighloadQueryId.ts` | Query ID management for HighloadWalletV3 |
+
+## Scripts
+
+All scripts are in `scripts/`. Blueprint scripts are run with `npx blueprint run <scriptName>`.
+
+### Deployment & Interaction
+
+| Script | Run With | Description |
+|--------|----------|-------------|
+| `deployVaultFactory.ts` | `npx blueprint run` | Deploy VaultFactory (jetton or TON variant) |
+| `createVault.ts` | `npx blueprint run` | Create a vault with pre-computed jettonWalletAddress |
+| `createOrder.ts` | `npx blueprint run` | Create an order with correct PRICE_PRECISION / SLIPPAGE_PRECISION |
+| `matchOrder.ts` | `npx blueprint run` | Match two orders |
+| `closeOrder.ts` | `npx blueprint run` | Close a single order |
+| `withDrawMatcherFeeCollector.ts` | `npx blueprint run` | Withdraw fees from a FeeCollector |
+
+### Batch Operations (Blueprint Provider)
+
+| Script | Run With | Description |
+|--------|----------|-------------|
+| `batchCloseOrder.ts` | `npx blueprint run` | Close all deployed orders for the connected wallet. Fetches orders from the [Open4Dev API](https://api.open4dev.xyz/api/v1). |
+| `batchWithdraw.ts` | `npx blueprint run` | Withdraw fees from all FeeCollectors. Computes FeeCollector addresses for each vault + connected wallet, checks balances, sends Withdraw. |
+
+### Batch Operations (Mnemonic)
+
+Standalone scripts supporting three wallet types: **V4R2**, **V5R1**, and **HighloadV3**.
+
+| Script | Description |
+|--------|-------------|
+| `batchCloseOrderMnemonic.ts` | Batch close orders via mnemonic wallet |
+| `batchWithdrawMnemonic.ts` | Batch withdraw fees via mnemonic wallet |
+
+**Environment variables:**
+
+| Variable | Required | Default | Description |
+|----------|----------|---------|-------------|
+| `MNEMONIC` | Yes | — | 24 words separated by spaces |
+| `WALLET_VERSION` | No | `V4R2` | `V4R2` \| `V5R1` \| `HighloadV3` |
+| `NETWORK` | No | `testnet` | `mainnet` \| `testnet` |
+| `TONCENTER_API_KEY` | No | — | Toncenter API key (recommended for mainnet) |
+
+**Usage:**
+
+```bash
+# V4R2 — sends messages in batches of 4, waits for seqno between batches
+MNEMONIC="word1 word2 ..." WALLET_VERSION=V4R2 NETWORK=testnet \
+  npx ts-node scripts/batchCloseOrderMnemonic.ts
+
+# V5R1 — sends messages in batches of 255
+MNEMONIC="word1 word2 ..." WALLET_VERSION=V5R1 NETWORK=mainnet \
+  npx ts-node scripts/batchWithdrawMnemonic.ts
+
+# HighloadV3 — sends ALL messages in a single transaction (up to 254 per internal transfer, auto-chained)
+MNEMONIC="word1 word2 ..." WALLET_VERSION=HighloadV3 NETWORK=mainnet \
+  npx ts-node scripts/batchCloseOrderMnemonic.ts
+```
+
+### API Helper
+
+`scripts/helpers/api.ts` provides a shared client for the [Open4Dev API](https://api.open4dev.xyz/api/v1):
+
+- `fetchOrders(ownerRawAddress, status?)` — fetch orders with pagination (default status: `deployed`)
+- `fetchVaults()` — fetch all vaults with pagination
+
+## Testing
+
+**Run tests:**
+
+```bash
+npx jest --runInBand    # sequential (recommended — avoids compilation timeouts)
+npx blueprint test      # or via blueprint
+```
+
+**Test suites** (89 tests across 5 suites):
+
+| Suite | File | Coverage |
+|-------|------|----------|
+| Order | `Order.spec.ts` | Order creation, matching (full + partial), slippage validation, fee calculations, close order, bounce handling (penalty + non-penalty), PRICE_PRECISION math with non-1:1 rates |
+| VaultFactory | `VaultFactory.spec.ts` | Vault creation, order creation through vault, matching via vault, partial matches |
+| VaultJetton | `VaultJetton.spec.ts` | Jetton vault initialization, deposits, transfers |
+| VaultTon | `VaultTon.spec.ts` | TON vault initialization, deposits, transfers |
+| FeeCollector | `FeeCollector.spec.ts` | Fee accumulation, withdrawal, authorization |
+
+### Key Test Scenarios
+
+- **Partial matches with rate ≠ 1:1** — verifies exact exchange amounts using PRICE_PRECISION math
+- **Bounce handling** — penalty path (slippage error, close flag, out of gas) and non-penalty path (amount not available → return to matcher)
+- **All InternalMatchOrder bounce tests verify order amount restoration**
+- **Multi-step partial matching** with amount verification after each step
 
 ## Deployed Contracts
 
@@ -209,14 +367,10 @@ Comprehensive test suite covers:
 
 #### VaultFactory
 
-The VaultFactory contract is deployed with support for multiple vault versions:
-
-| Vault Version | Mainnet Address |
-|---------------|-----------------|
-| VaultFactory with Vault-V1 | `` |
-| VaultFactory with Vault-V2 | `` |
-| VaultFactory with Vault-V3 | `EQCfvfFIEQ7cGWAq5_8M-O9sn0VOByVbSj--upPXI0WpVYW0` |
-| VaultFactory with VaultTon(0) | `EQDTC1IWHkpPxhlQxQPVqRoy1PC2vIllD2O6MY1IHRqJoquX` |
+| Vault Type | Mainnet Address |
+|------------|-----------------|
+| VaultFactory with VaultJetton (V3) | `EQCfvfFIEQ7cGWAq5_8M-O9sn0VOByVbSj--upPXI0WpVYW0` |
+| VaultFactory with VaultTon | `EQDTC1IWHkpPxhlQxQPVqRoy1PC2vIllD2O6MY1IHRqJoquX` |
 
 #### Supported Tokens
 
@@ -225,136 +379,52 @@ The VaultFactory contract is deployed with support for multiple vault versions:
 | Property | Value |
 |----------|-------|
 | **Vault Address** | `EQCEa1vAUaoMn8tGgo-uGRr4pgaM-pWltf0LVsr3MoOExcHo` |
-| **Vault Version** | 0 |
 
-##### Popular Jettons
+##### Jettons
 
-###### 1. NOT
-
-| Property | Value |
-|----------|-------|
-| **Jetton Address** | `EQAvlWFDxGF2lXm67y4yzC17wYKD9A0guwPkMs1gOsM__NOT` |
-| **Vault Address** | `EQCCKmiaKRAOI1rUIEo1367M8lrOsvc8qacrJt2j8NzLcEj_` |
-| **Vault Version** | 3 |
-
-###### 2. BUILD
-
-| Property | Value |
-|----------|-------|
-| **Jetton Address** | `EQBYnUrIlwBrWqp_rl-VxeSBvTR2VmTfC4ManQ657n_BUILD` |
-| **Vault Address** | `EQDIaPKF40ww9w1kpIyg30NFvYFWCwgNUo1RZxMv7YvYd_Pt` |
-| **Vault Version** | 3 |
-
-###### 3. USDT
-
-| Property | Value |
-|----------|-------|
-| **Jetton Address** | `EQCxE6mUtQJKFnGfaROTKOt1lZbDiiX1kCixRv7Nw2Id_sDs` |
-| **Vault Address** | `EQDR_mQPUSf4Z55gnmqabL8mEp4tl83h4_GDKzgDB0SGOAvb` |
-| **Vault Version** | 3 |
-
-###### 4. ANON
-
-| Property | Value |
-|----------|-------|
-| **Jetton Address** | _To be added_ |
-| **Vault Address** | _To be added_ |
-| **Vault Version** | 2 |
-
----
+| Token | Jetton Address | Vault Address |
+|-------|---------------|---------------|
+| NOT | `EQAvlWFDxGF2lXm67y4yzC17wYKD9A0guwPkMs1gOsM__NOT` | `EQCCKmiaKRAOI1rUIEo1367M8lrOsvc8qacrJt2j8NzLcEj_` |
+| BUILD | `EQBYnUrIlwBrWqp_rl-VxeSBvTR2VmTfC4ManQ657n_BUILD` | `EQDIaPKF40ww9w1kpIyg30NFvYFWCwgNUo1RZxMv7YvYd_Pt` |
+| USDT | `EQCxE6mUtQJKFnGfaROTKOt1lZbDiiX1kCixRv7Nw2Id_sDs` | `EQDR_mQPUSf4Z55gnmqabL8mEp4tl83h4_GDKzgDB0SGOAvb` |
 
 ### Testnet
 
-#### VaultFactory
+_To be added_
 
-The VaultFactory contract is deployed with support for multiple vault versions:
+## Development
 
-| Vault Version | Testnet Address |
-|---------------|-----------------|
-| VaultFactory with Vault1 | _To be added_ |
-| VaultFactory with Vault2 | _To be added_ |
-| VaultFactory with Vault3 | _To be added_ |
+### Prerequisites
 
-#### Supported Tokens
+- Node.js 18+
+- [Blueprint](https://github.com/ton-org/blueprint) (TON development framework)
+- [Tolk compiler](https://docs.ton.org/develop/tolk/overview) (≥ 1.0.0)
 
-##### TON (Native)
+### Dependencies
 
-| Property | Value |
-|----------|-------|
-| **Vault Address** | _To be added_ |
-| **Vault Version** | 1 |
+```json
+{
+  "@ton/core": "^0.62.0",
+  "@ton/ton": "^16.0.0",
+  "@ton/crypto": "^3.3.0",
+  "@ton/sandbox": "0.41.0",
+  "@ton/blueprint": ">=0.38.0"
+}
+```
 
-##### Popular Jettons
+### Commands
 
-###### 1. NOT
-
-| Property | Value |
-|----------|-------|
-| **Jetton Address** | _To be added_ |
-| **Vault Address** | _To be added_ |
-| **Vault Version** | 3 |
-
-###### 2. BUILD
-
-| Property | Value |
-|----------|-------|
-| **Jetton Address** | _To be added_ |
-| **Vault Address** | _To be added_ |
-| **Vault Version** | 3 |
-
-###### 3. USDT
-
-| Property | Value |
-|----------|-------|
-| **Jetton Address** | _To be added_ |
-| **Vault Address** | _To be added_ |
-| **Vault Version** | 3 |
-
-###### 4. ANON
-
-| Property | Value |
-|----------|-------|
-| **Jetton Address** | _To be added_ |
-| **Vault Address** | _To be added_ |
-| **Vault Version** | 2 |
-
----
-
-## Code Architecture
-
-The project follows a modular architecture with clear separation of concerns:
-
-### Utility-Based Design
-
-All contracts use centralized utility modules to avoid code duplication:
-
-- **Message Handling**: All message sending is done through `messages.tolk` utilities (`sendSimpleMessage`, `sendBouncedMessage`, `sendJettonTransfer`, `sendFeeToCollector`, `sendFeeToProvider`)
-- **Fee Calculations**: All fee calculations use `fee_calc.tolk` functions (`calculateFees`, `addFeesToRate`)
-- **Type Definitions**: Shared types are defined in `types.tolk` (`JettonInfo`, `FeeInfo`, `TransferAddresses`)
-- **Constants**: Gas and operation codes are centralized in `fees.tolk` and `op_codes.tolk`
-
-This architecture makes the codebase:
-- **More maintainable**: Changes to message handling or fee logic only need to be made in one place
-- **More readable**: Contracts focus on business logic, not implementation details
-- **More testable**: Utilities can be tested independently
-- **Less error-prone**: Reduced code duplication means fewer places for bugs
-
-### Contract Structure
-
-Each contract follows a consistent structure:
-1. Import utility modules
-2. Define contract-specific structures
-3. Implement business logic using utilities
-4. Handle messages with proper validation
+```bash
+npx blueprint build          # Compile contracts
+npx blueprint test           # Run tests
+npx blueprint run            # Run a script (interactive selection)
+npx tsc --noEmit             # Type-check TypeScript
+```
 
 ## Contributing
 
 ### Adding New Jetton Support
 
-If your jetton is not supported in these vaults, you can submit a pull request. 
+If your jetton is not supported, submit a pull request modifying the `calculateJettonWallet` function in `vault_jetton.tolk`.
 
-**Important:** You can **only** modify the `calculateJettonWallet` function in the appropriate vault file (`vault.tolk`, `vault2.tolk`, or `vault3.tolk`). Pull requests that modify other parts of the code (especially utility modules) will not be accepted unless there's a clear architectural reason.
-
-### ⚠️ Warning
-
-If you create an order where the `calculateJettonWallet` function in the Vault doesn't match your jetton wallet smart contract, the vault **will not create the order**.
+> **Warning:** If the `calculateJettonWallet` function in the vault does not match your jetton wallet smart contract, the vault **will not create the order**.

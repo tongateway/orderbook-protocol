@@ -22,6 +22,7 @@ fun generateOrder(
         .storeMaybeRef(null)
         .storeRef(orderInitDataExchangeInfo)
         .storeUint(createdAt, 32)
+        .storeBool(false)
     .endCell();
 
     var order = AutoDeployAddress {

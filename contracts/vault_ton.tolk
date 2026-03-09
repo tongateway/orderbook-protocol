@@ -5,9 +5,9 @@ import "utils/op_codes.tolk"
 import "utils/types.tolk"
 import "utils/messages.tolk"
 import "utils/fee_calc.tolk"
+import "utils/const"
 
 struct CodesInfo {
-    jettonWalletCode: cell?
     orderCode: cell
     feeCollectorCode: cell
 }
@@ -15,7 +15,6 @@ struct CodesInfo {
 struct Storage {
     vault_factory: address
     codesInfo: Cell<CodesInfo>
-    fromJetton: cell?
     randomHash: uint256
     amount: coins
 }
@@ -154,6 +153,7 @@ fun onInternalMessage(in: InMessage) {
         }
         TonTransfer => {
             assert(in.valueCoins >= msg.amount + GAS_VAULT_TON_TRANSFER) throw ERR_INSUFFICIENT_GAS;
+            assert (mulDivFloor(msg.amount, msg.priceRate, PRICE_PRECISION) > 0) throw ERR_INVALID_AMOUNT;
             reserveToncoinsOnBalance(storage.amount + msg.amount + GAS_STORAGE, RESERVE_MODE_EXACT_AMOUNT);
             storage.sendCreateOrder(msg.toJetton, in.senderAddress, msg.amount, msg.priceRate, msg.slippage, msg.feeInfo, 0, msg.createdAt, msg.oppositeVault, SEND_MODE_CARRY_ALL_BALANCE);
             storage.amount += msg.amount;

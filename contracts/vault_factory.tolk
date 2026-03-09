@@ -12,8 +12,8 @@ struct Storage {
 
 struct ( 0x64e90480 ) CreateVault { // "CreateVault"c
     randomHash: uint256,
-    jettonWalletCode: cell?
     fromJetton: Cell<JettonInfo>?
+    jettonWalletAddress: address?
 }
 
 struct ( 0x81e36595 ) InitVaultFactory { // "InitVaultFactory"c
@@ -29,25 +29,43 @@ fun prepareInitVault(
     orderCode: cell,
     vaultCode: cell,
     feeCollectorCode: cell,
-    jettonWalletCode: cell?,
     fromJetton: cell?,
 ): AutoDeployAddress {
 
-    var codesInfo = beginCell()
-        .storeMaybeRef(jettonWalletCode)
-        .storeRef(orderCode)
-        .storeRef(feeCollectorCode)
-    .endCell();
+    var codesInfo: cell;
+    var contractData: cell;
 
-    var contractData = beginCell()
-        .storeAddress(contract.getAddress())
-        .storeRef(codesInfo)
-        .storeMaybeRef(fromJetton)
-        .storeUint(randomHash, 256)
-        .storeCoins(0)
-    .endCell();
+    if (fromJetton != null) {
+        // Jetton vault: CodesInfo without jettonWalletCode, Storage with jettonWalletAddress
+        codesInfo = beginCell()
+            .storeRef(orderCode)
+            .storeRef(feeCollectorCode)
+        .endCell();
 
-    var autoDeployAddress = AutoDeployAddress{ 
+        contractData = beginCell()
+            .storeUint(0, 2) // jettonWalletAddress = addr_none (null)
+            .storeAddress(contract.getAddress())
+            .storeRef(codesInfo)
+            .storeMaybeRef(fromJetton)
+            .storeUint(randomHash, 256)
+            .storeCoins(0)
+        .endCell();
+    } else {
+        // TON vault: no jettonWalletAddress, no fromJetton
+        codesInfo = beginCell()
+            .storeRef(orderCode)
+            .storeRef(feeCollectorCode)
+        .endCell();
+
+        contractData = beginCell()
+            .storeAddress(contract.getAddress())
+            .storeRef(codesInfo)
+            .storeUint(randomHash, 256)
+            .storeCoins(0)
+        .endCell();
+    }
+
+    var autoDeployAddress = AutoDeployAddress{
         stateInit: {
             code: vaultCode,
             data: contractData
@@ -68,12 +86,23 @@ fun onInternalMessage(in: InMessage) {
             assert(in.valueCoins >= GAS_VAULT_FACTORY_CREATE_VAULT + GAS_STORAGE) throw ERR_INSUFFICIENT_GAS;
             reserveToncoinsOnBalance(GAS_STORAGE, RESERVE_MODE_EXACT_AMOUNT);
 
-            var autoDeployAddress = prepareInitVault(msg.randomHash, storage.orderCode, storage.vaultCode, storage.feeCollectorCode, msg.jettonWalletCode, msg.fromJetton);
-            
-            var body = beginCell()
-                .storeUint(OP_CODE_VAULT_INIT, 32)
-                .storeAddress(in.senderAddress)
-            .endCell();
+            var autoDeployAddress = prepareInitVault(msg.randomHash, storage.orderCode, storage.vaultCode, storage.feeCollectorCode, msg.fromJetton);
+
+            var body: cell;
+            if (msg.fromJetton != null) {
+                // Jetton vault: jettonWalletAddress pre-computed on frontend
+                body = beginCell()
+                    .storeUint(OP_CODE_VAULT_INIT, 32)
+                    .storeAddress(in.senderAddress)
+                    .storeAddress(msg.jettonWalletAddress!)
+                .endCell();
+            } else {
+                // TON vault: no jettonWalletAddress
+                body = beginCell()
+                    .storeUint(OP_CODE_VAULT_INIT, 32)
+                    .storeAddress(in.senderAddress)
+                .endCell();
+            }
             sendSimpleMessageToAutoDeploy(autoDeployAddress, 0, body, SEND_MODE_CARRY_ALL_BALANCE);
         }
         InitVaultFactory => {

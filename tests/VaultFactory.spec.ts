@@ -1,18 +1,58 @@
 import { Blockchain, BlockchainTransaction, printTransactionFees, SandboxContract, SendMessageResult, TreasuryContract } from '@ton/sandbox';
-import { Address, beginCell, Cell, Dictionary, toNano } from '@ton/core';
+import { Address, beginCell, Cell, contractAddress, Dictionary, toNano } from '@ton/core';
 import { VaultFactory } from '../wrappers/VaultFactory';
 import '@ton/test-utils';
 import { compile } from '@ton/blueprint';
 import { flattenTransaction, randomAddress } from '@ton/test-utils';
 import { JettonMinter, jettonMinterCodeCell, JettonMinterConfig, JettonMinterContent } from '../wrappers/JettonMinter';
 import { JettonWallet, jettonWalletCodeCell } from '../wrappers/JettonWallet';
-import { Vault } from '../wrappers/Vault';
-import { Vault2 } from '../wrappers/Vault2';
+import { VaultJetton } from '../wrappers/VaultJetton';
 import { Order } from '../wrappers/Order';
 import { FeeCollector } from '../wrappers/MatcherFeeCollector';
 import { GAS_CREATE_ORDER_JETTON, GAS_CREATE_ORDER_TON, GAS_EXCESS, GAS_ORDER_FULL_MATCH, GAS_STORAGE, GAS_VAULT_FACTORY_CREATE_VAULT, GAS_VAULT_FACTORY_INIT, getJettonWalletWrapper, getOrderWrapper, getVaultTonWrapper, getVaultWrapper, mapOpcode, printGasUsage } from './Helper';
 import { VaultTon } from '../wrappers/VaultTon';
-import { createHash } from 'crypto';
+import { createHash, randomBytes } from 'crypto';
+import { vaultJettonConfigToCell } from '../wrappers/VaultJetton';
+import { jettonWalletConfigToCell } from '../wrappers/JettonWallet';
+
+const PRICE_PRECISION = 10n ** 18n; // 1e18 - for priceRate calculations
+const SLIPPAGE_PRECISION = 10n ** 9n; // 1e9 = 100% - for slippage
+
+/**
+ * Compute jettonWalletAddress for a jetton vault — same logic frontend would do.
+ * Returns { jettonWalletAddress, randomHash } so both can be passed to sendCreateVault.
+ */
+function computeJettonWalletAddressForVault(
+    vaultFactoryAddress: Address,
+    vaultCode: Cell,
+    orderCode: Cell,
+    feeCollectorCode: Cell,
+    jettonMinter: Address,
+    jettonWalletCode: Cell,
+    randomHash?: bigint,
+): { jettonWalletAddress: Address; randomHash: bigint } {
+    if (randomHash === undefined) {
+        randomHash = BigInt('0x' + randomBytes(32).toString('hex'));
+    }
+    // Build vault initial data (same as VaultFactory.prepareInitVault for jetton vault)
+    const vaultData = vaultJettonConfigToCell({
+        vaultFactory: vaultFactoryAddress,
+        codesInfo: { orderCode, feeCollectorCode },
+        fromJetton: { jettonMinter },
+        randomHash,
+        amount: 0n,
+    });
+    const vaultAddress = contractAddress(0, { code: vaultCode, data: vaultData });
+
+    // Build jetton wallet data for vault (same as jettonWalletConfigToCell)
+    const jwData = jettonWalletConfigToCell({
+        ownerAddress: vaultAddress,
+        jettonMasterAddress: jettonMinter,
+    });
+    const jettonWalletAddress = contractAddress(0, { code: jettonWalletCode, data: jwData });
+
+    return { jettonWalletAddress, randomHash };
+}
 
 describe('VaultFactory', () => {
     let code: Cell;
@@ -23,7 +63,7 @@ describe('VaultFactory', () => {
 
     beforeAll(async () => {
         code = await compile('VaultFactory');
-        vaultCode = await compile('Vault');
+        vaultCode = await compile('VaultJetton');
         vaultTonCode = await compile('VaultTon');
         orderCode = await compile('Order');
         feeCollectorCode = await compile('FeeCollector');
@@ -35,10 +75,10 @@ describe('VaultFactory', () => {
     let vaultTonFactory: SandboxContract<VaultFactory>;
     let fromJettonMinter: SandboxContract<JettonMinter>
     let fromJettonWallet: SandboxContract<JettonWallet>
-    let fromVault: SandboxContract<Vault>
+    let fromVault: SandboxContract<VaultJetton>
     let toJettonMinter: SandboxContract<JettonMinter>
     let toJettonWallet: SandboxContract<JettonWallet>
-    let toVault: SandboxContract<Vault>
+    let toVault: SandboxContract<VaultJetton>
     let fromVaultTon: SandboxContract<VaultTon>
 
     let user1: SandboxContract<TreasuryContract>;
@@ -117,7 +157,8 @@ describe('VaultFactory', () => {
 
         fromJettonWallet = getJettonWalletWrapper(blockchain, resultUser1FromJettonWalletMint, fromJettonMinter.address)
 
-        const resultCreateVaultFrom = await vaultFactory.sendCreateVault(deployer.getSender(), GAS_VAULT_FACTORY_CREATE_VAULT + GAS_STORAGE + GAS_EXCESS, jettonWalletCodeCell, fromJettonMinter.address)
+        const fromVaultComputed = computeJettonWalletAddressForVault(vaultFactory.address, vaultCode, orderCode, feeCollectorCode, fromJettonMinter.address, jettonWalletCodeCell);
+        const resultCreateVaultFrom = await vaultFactory.sendCreateVault(deployer.getSender(), GAS_VAULT_FACTORY_CREATE_VAULT + GAS_STORAGE + GAS_EXCESS, fromJettonMinter.address, fromVaultComputed.jettonWalletAddress, fromVaultComputed.randomHash)
 
         // console.log("fromVault TRS")
 
@@ -129,8 +170,6 @@ describe('VaultFactory', () => {
             deployer.getSender(),
             GAS_VAULT_FACTORY_CREATE_VAULT + GAS_STORAGE + GAS_EXCESS,
             null,
-            null,
-            
         )
 
         fromVaultTon = getVaultTonWrapper(blockchain, resultCreateFromVaultTon)
@@ -171,7 +210,8 @@ describe('VaultFactory', () => {
 
         toJettonWallet = getJettonWalletWrapper(blockchain, resultUser2ToJettonWalletMint, toJettonMinter.address)
 
-        const resultCreateVaultTo = await vaultFactory.sendCreateVault(deployer.getSender(), GAS_VAULT_FACTORY_CREATE_VAULT + GAS_STORAGE + GAS_EXCESS, jettonWalletCodeCell, toJettonMinter.address)
+        const toVaultComputed = computeJettonWalletAddressForVault(vaultFactory.address, vaultCode, orderCode, feeCollectorCode, toJettonMinter.address, jettonWalletCodeCell);
+        const resultCreateVaultTo = await vaultFactory.sendCreateVault(deployer.getSender(), GAS_VAULT_FACTORY_CREATE_VAULT + GAS_STORAGE + GAS_EXCESS, toJettonMinter.address, toVaultComputed.jettonWalletAddress, toVaultComputed.randomHash)
 
         // console.log("toVault TRS")
 
@@ -203,7 +243,8 @@ describe('VaultFactory', () => {
     })
 
     it("Success Create Vault with jetton", async () => {
-        const res = await vaultFactory.sendCreateVault(deployer.getSender(), GAS_VAULT_FACTORY_CREATE_VAULT + GAS_STORAGE + GAS_EXCESS, jettonWalletCodeCell, fromJettonMinter.address)
+        const computed = computeJettonWalletAddressForVault(vaultFactory.address, vaultCode, orderCode, feeCollectorCode, fromJettonMinter.address, jettonWalletCodeCell);
+        const res = await vaultFactory.sendCreateVault(deployer.getSender(), GAS_VAULT_FACTORY_CREATE_VAULT + GAS_STORAGE + GAS_EXCESS, fromJettonMinter.address, computed.jettonWalletAddress, computed.randomHash)
         // console.log((await blockchain.getContract(vaultFactory.address)).balance)
         // printTransactionFees(res.transactions, mapOpcode)
         expect(res.transactions).toHaveTransaction({
@@ -216,7 +257,7 @@ describe('VaultFactory', () => {
     })
 
     it("Success Create Vault with ton", async () => {
-        const res = await vaultTonFactory.sendCreateVault(deployer.getSender(), GAS_VAULT_FACTORY_CREATE_VAULT + GAS_STORAGE + GAS_EXCESS, null, null)
+        const res = await vaultTonFactory.sendCreateVault(deployer.getSender(), GAS_VAULT_FACTORY_CREATE_VAULT + GAS_STORAGE + GAS_EXCESS, null)
         expect(res.transactions).toHaveTransaction({
             from: deployer.address,
             to: vaultTonFactory.address,
@@ -225,7 +266,8 @@ describe('VaultFactory', () => {
     })
 
     it("Error Create Vault not enough gas", async () => {
-        const res = await vaultFactory.sendCreateVault(deployer.getSender(), toNano(0.001), jettonWalletCodeCell, fromJettonMinter.address)
+        const computed = computeJettonWalletAddressForVault(vaultFactory.address, vaultCode, orderCode, feeCollectorCode, fromJettonMinter.address, jettonWalletCodeCell);
+        const res = await vaultFactory.sendCreateVault(deployer.getSender(), toNano(0.001), fromJettonMinter.address, computed.jettonWalletAddress, computed.randomHash)
         expect(res.transactions).toHaveTransaction({
             from: deployer.address,
             to: vaultFactory.address,
@@ -240,7 +282,8 @@ describe('VaultFactory', () => {
         const resMintJettonTo = await toJettonMinter.sendMint(deployer.getSender(), user2.address, toNano(100), null, null, null, undefined, undefined)
         const jettonWalletTo = getJettonWalletWrapper(blockchain, resMintJettonTo, toJettonMinter.address)
 
-        const res = await vaultFactory.sendCreateVault(deployer.getSender(), GAS_VAULT_FACTORY_CREATE_VAULT + GAS_STORAGE + GAS_EXCESS, jettonWalletCodeCell, fromJettonMinter.address)
+        const computed1 = computeJettonWalletAddressForVault(vaultFactory.address, vaultCode, orderCode, feeCollectorCode, fromJettonMinter.address, jettonWalletCodeCell);
+        const res = await vaultFactory.sendCreateVault(deployer.getSender(), GAS_VAULT_FACTORY_CREATE_VAULT + GAS_STORAGE + GAS_EXCESS, fromJettonMinter.address, computed1.jettonWalletAddress, computed1.randomHash)
         expect(res.transactions).toHaveTransaction({
             from: deployer.address,
             to: vaultFactory.address,
@@ -253,7 +296,8 @@ describe('VaultFactory', () => {
         const balanceVault1_0 = (await blockchain.getContract(vault1.address)).balance
         // console.log("balanceVault1_0,", balanceVault1_0)
 
-        const res2 = await vaultFactory.sendCreateVault(deployer.getSender(), GAS_VAULT_FACTORY_CREATE_VAULT + GAS_STORAGE, jettonWalletCodeCell, toJettonMinter.address)
+        const computed2 = computeJettonWalletAddressForVault(vaultFactory.address, vaultCode, orderCode, feeCollectorCode, toJettonMinter.address, jettonWalletCodeCell);
+        const res2 = await vaultFactory.sendCreateVault(deployer.getSender(), GAS_VAULT_FACTORY_CREATE_VAULT + GAS_STORAGE, toJettonMinter.address, computed2.jettonWalletAddress, computed2.randomHash)
         expect(res2.transactions).toHaveTransaction({
             from: deployer.address,
             to: vaultFactory.address,
@@ -271,8 +315,8 @@ describe('VaultFactory', () => {
             vault: vault1.address,
             oppositeVault: vault2.address,
             owner: user1.address,
-            priceRate: toNano(0.66),
-            slippage: toNano(0.02),
+            priceRate: PRICE_PRECISION * 66n / 100n,
+            slippage: SLIPPAGE_PRECISION * 2n / 100n,
             toJettonMinter: toJettonMinter.address,
             forwardTonAmount: GAS_CREATE_ORDER_JETTON,
             providerFee: deployer.address,
@@ -299,8 +343,8 @@ describe('VaultFactory', () => {
             vault: vault2.address,
             oppositeVault: vault1.address,
             owner: user2.address,
-            priceRate: toNano(1.5),
-            slippage: toNano(0.02),
+            priceRate: PRICE_PRECISION * 3n / 2n,
+            slippage: SLIPPAGE_PRECISION * 2n / 100n,
             toJettonMinter: fromJettonMinter.address,
             forwardTonAmount: GAS_CREATE_ORDER_JETTON,
             providerFee: deployer.address,
@@ -357,7 +401,7 @@ describe('VaultFactory', () => {
         const resMintJettonTo = await toJettonMinter.sendMint(deployer.getSender(), user2.address, toNano(100), null, null, null, undefined, undefined)
         const jettonWalletTo = getJettonWalletWrapper(blockchain, resMintJettonTo, toJettonMinter.address)
 
-        const res = await vaultTonFactory.sendCreateVault(deployer.getSender(), GAS_VAULT_FACTORY_CREATE_VAULT + GAS_STORAGE + GAS_EXCESS, null, null)
+        const res = await vaultTonFactory.sendCreateVault(deployer.getSender(), GAS_VAULT_FACTORY_CREATE_VAULT + GAS_STORAGE + GAS_EXCESS, null)
         // console.log("resCreateVaultTON")
         // printTransactionFees(res.transactions, mapOpcode)
         expect(res.transactions).toHaveTransaction({
@@ -372,7 +416,8 @@ describe('VaultFactory', () => {
         const balanceVault1_0 = (await blockchain.getContract(vault1.address)).balance
         // console.log("balanceVault1_0,", balanceVault1_0)
 
-        const res2 = await vaultFactory.sendCreateVault(deployer.getSender(), GAS_VAULT_FACTORY_CREATE_VAULT + GAS_STORAGE, jettonWalletCodeCell, toJettonMinter.address)
+        const computed2 = computeJettonWalletAddressForVault(vaultFactory.address, vaultCode, orderCode, feeCollectorCode, toJettonMinter.address, jettonWalletCodeCell);
+        const res2 = await vaultFactory.sendCreateVault(deployer.getSender(), GAS_VAULT_FACTORY_CREATE_VAULT + GAS_STORAGE, toJettonMinter.address, computed2.jettonWalletAddress, computed2.randomHash)
         expect(res2.transactions).toHaveTransaction({
             from: deployer.address,
             to: vaultFactory.address,
@@ -390,9 +435,9 @@ describe('VaultFactory', () => {
 
         const resCreateOrderFrom = await vault1.sendCreateOrder(user1.getSender(), toNano(15) + GAS_CREATE_ORDER_TON + GAS_EXCESS, {
             amount: toNano(15),
-            priceRate: toNano(1),
+            priceRate: PRICE_PRECISION,
             oppositeVault: vault2.address,
-            slippage: toNano(0.02),
+            slippage: SLIPPAGE_PRECISION * 2n / 100n,
             toJettonMinter: toJettonMinter.address,
             providerFee: deployer.address,
             feeNum: 5,
@@ -417,8 +462,8 @@ describe('VaultFactory', () => {
             vault: vault2.address,
             oppositeVault: vault1.address,
             owner: user2.address,
-            priceRate: toNano(1),
-            slippage: toNano(0.02),
+            priceRate: PRICE_PRECISION,
+            slippage: SLIPPAGE_PRECISION * 2n / 100n,
             toJettonMinter: null,
             forwardTonAmount: GAS_CREATE_ORDER_JETTON,
             providerFee: deployer.address,
@@ -491,7 +536,8 @@ describe('VaultFactory', () => {
         const resMintJettonFrom = await fromJettonMinter.sendMint(deployer.getSender(), user1.address, toNano(100), null, null, null, undefined, undefined)
         const jettonWalletFrom = getJettonWalletWrapper(blockchain, resMintJettonFrom, fromJettonMinter.address)
 
-        const res = await vaultFactory.sendCreateVault(deployer.getSender(), GAS_VAULT_FACTORY_CREATE_VAULT + GAS_STORAGE + GAS_EXCESS, jettonWalletCodeCell, fromJettonMinter.address)
+        const computed1 = computeJettonWalletAddressForVault(vaultFactory.address, vaultCode, orderCode, feeCollectorCode, fromJettonMinter.address, jettonWalletCodeCell);
+        const res = await vaultFactory.sendCreateVault(deployer.getSender(), GAS_VAULT_FACTORY_CREATE_VAULT + GAS_STORAGE + GAS_EXCESS, fromJettonMinter.address, computed1.jettonWalletAddress, computed1.randomHash)
         expect(res.transactions).toHaveTransaction({
             from: deployer.address,
             to: vaultFactory.address,
@@ -502,7 +548,7 @@ describe('VaultFactory', () => {
         const balanceVault1_0 = (await blockchain.getContract(vault1.address)).balance
         // console.log("balanceVault1_0,", balanceVault1_0)
 
-        const res2 = await vaultTonFactory.sendCreateVault(deployer.getSender(), GAS_VAULT_FACTORY_CREATE_VAULT + GAS_STORAGE, null, null)
+        const res2 = await vaultTonFactory.sendCreateVault(deployer.getSender(), GAS_VAULT_FACTORY_CREATE_VAULT + GAS_STORAGE, null)
         expect(res2.transactions).toHaveTransaction({
             from: deployer.address,
             to: vaultTonFactory.address,
@@ -518,8 +564,8 @@ describe('VaultFactory', () => {
             vault: vault1.address,
             oppositeVault: vault2.address,
             owner: user1.address,
-            priceRate: toNano(0.66),
-            slippage: toNano(0.02),
+            priceRate: PRICE_PRECISION * 66n / 100n,
+            slippage: SLIPPAGE_PRECISION * 2n / 100n,
             toJettonMinter: null,
             forwardTonAmount: GAS_CREATE_ORDER_JETTON,
             providerFee: deployer.address,
@@ -538,9 +584,9 @@ describe('VaultFactory', () => {
 
         const resCreateOrderTo = await vault2.sendCreateOrder(user2.getSender(), toNano(10) + GAS_CREATE_ORDER_TON + GAS_EXCESS, {
             amount: toNano(10),
-            priceRate: toNano(1.5),
+            priceRate: PRICE_PRECISION * 3n / 2n,
             oppositeVault: vault1.address,
-            slippage: toNano(0.02),
+            slippage: SLIPPAGE_PRECISION * 2n / 100n,
             toJettonMinter: fromJettonMinter.address,
             providerFee: deployer.address,
             feeNum: 5,
@@ -587,7 +633,7 @@ describe('VaultFactory', () => {
 
         // Create TON vault
         // console.log("create TON vault")
-        const resVaultTon = await vaultTonFactory.sendCreateVault(deployer.getSender(), GAS_VAULT_FACTORY_CREATE_VAULT + GAS_STORAGE, null, null)
+        const resVaultTon = await vaultTonFactory.sendCreateVault(deployer.getSender(), GAS_VAULT_FACTORY_CREATE_VAULT + GAS_STORAGE, null)
         // console.log("resVaultTon TON")
         // printTransactionFees(resVaultTon.transactions, mapOpcode)
         expect(resVaultTon.transactions).toHaveTransaction({
@@ -600,7 +646,8 @@ describe('VaultFactory', () => {
         // console.log("=== Vault TON balance after creation:", vaultTonBalance_0)
 
         // Create JETTON vault
-        const resVaultJetton = await vaultFactory.sendCreateVault(deployer.getSender(), GAS_VAULT_FACTORY_CREATE_VAULT + GAS_STORAGE, jettonWalletCodeCell, toJettonMinter.address)
+        const computedJetton = computeJettonWalletAddressForVault(vaultFactory.address, vaultCode, orderCode, feeCollectorCode, toJettonMinter.address, jettonWalletCodeCell);
+        const resVaultJetton = await vaultFactory.sendCreateVault(deployer.getSender(), GAS_VAULT_FACTORY_CREATE_VAULT + GAS_STORAGE, toJettonMinter.address, computedJetton.jettonWalletAddress, computedJetton.randomHash)
         expect(resVaultJetton.transactions).toHaveTransaction({
             from: deployer.address,
             to: vaultFactory.address,
@@ -619,9 +666,9 @@ describe('VaultFactory', () => {
         // Create first TON order
         const resCreateOrderTon1 = await vaultTon.sendCreateOrder(user1.getSender(), toNano(500) + GAS_CREATE_ORDER_TON + GAS_EXCESS, {
             amount: toNano(500),
-            priceRate: toNano(1),
+            priceRate: PRICE_PRECISION,
             oppositeVault: vaultJetton.address,
-            slippage: toNano(0.02),
+            slippage: SLIPPAGE_PRECISION * 2n / 100n,
             toJettonMinter: toJettonMinter.address,
             providerFee: deployer.address,
             feeNum: 5,
@@ -644,8 +691,8 @@ describe('VaultFactory', () => {
             vault: vaultJetton.address,
             oppositeVault: vaultTon.address,
             owner: user2.address,
-            priceRate: toNano(1),
-            slippage: toNano(0.02),
+            priceRate: PRICE_PRECISION,
+            slippage: SLIPPAGE_PRECISION * 2n / 100n,
             toJettonMinter: null,
             forwardTonAmount: GAS_CREATE_ORDER_JETTON,
             providerFee: deployer.address,
@@ -713,9 +760,9 @@ describe('VaultFactory', () => {
         // Create second TON order (same vault)
         const resCreateOrderTon2 = await vaultTon.sendCreateOrder(user1.getSender(), toNano(1000) + GAS_CREATE_ORDER_TON + GAS_EXCESS, {
             amount: toNano(1000),
-            priceRate: toNano(1),
+            priceRate: PRICE_PRECISION,
             oppositeVault: vaultJetton.address,
-            slippage: toNano(0.02),
+            slippage: SLIPPAGE_PRECISION * 2n / 100n,
             toJettonMinter: toJettonMinter.address,
             providerFee: deployer.address,
             feeNum: 5,
@@ -738,8 +785,8 @@ describe('VaultFactory', () => {
             vault: vaultJetton.address,
             oppositeVault: vaultTon.address,
             owner: user2.address,
-            priceRate: toNano(1),
-            slippage: toNano(0.02),
+            priceRate: PRICE_PRECISION,
+            slippage: SLIPPAGE_PRECISION * 2n / 100n,
             toJettonMinter: null,
             forwardTonAmount: GAS_CREATE_ORDER_JETTON,
             providerFee: deployer.address,
@@ -806,9 +853,9 @@ describe('VaultFactory', () => {
         // Create third TON order (same vault)
         const resCreateOrderTon3 = await vaultTon.sendCreateOrder(user1.getSender(), toNano(500) + GAS_CREATE_ORDER_TON + GAS_EXCESS, {
             amount: toNano(500),
-            priceRate: toNano(1),
+            priceRate: PRICE_PRECISION,
             oppositeVault: vaultJetton.address,
-            slippage: toNano(0.02),
+            slippage: SLIPPAGE_PRECISION * 2n / 100n,
             toJettonMinter: toJettonMinter.address,
             providerFee: deployer.address,
             feeNum: 5,
@@ -831,8 +878,8 @@ describe('VaultFactory', () => {
             vault: vaultJetton.address,
             oppositeVault: vaultTon.address,
             owner: user2.address,
-            priceRate: toNano(1),
-            slippage: toNano(0.02),
+            priceRate: PRICE_PRECISION,
+            slippage: SLIPPAGE_PRECISION * 2n / 100n,
             toJettonMinter: null,
             forwardTonAmount: GAS_CREATE_ORDER_JETTON,
             providerFee: deployer.address,
@@ -910,7 +957,7 @@ describe('VaultFactory', () => {
         const jettonWalletTo = getJettonWalletWrapper(blockchain, resMintJettonTo, toJettonMinter.address)
 
         // Create TON vault
-        const resVaultTon = await vaultTonFactory.sendCreateVault(deployer.getSender(), GAS_VAULT_FACTORY_CREATE_VAULT + GAS_STORAGE, null, null)
+        const resVaultTon = await vaultTonFactory.sendCreateVault(deployer.getSender(), GAS_VAULT_FACTORY_CREATE_VAULT + GAS_STORAGE, null)
         // printTransactionFees(resVaultTon.transactions, mapOpcode)
         expect(resVaultTon.transactions).toHaveTransaction({
             from: deployer.address,
@@ -920,7 +967,8 @@ describe('VaultFactory', () => {
         const vaultTon = getVaultTonWrapper(blockchain, resVaultTon)
 
         // Create JETTON vault
-        const resVaultJetton = await vaultFactory.sendCreateVault(deployer.getSender(), GAS_VAULT_FACTORY_CREATE_VAULT + GAS_STORAGE, jettonWalletCodeCell, toJettonMinter.address)
+        const computedJetton = computeJettonWalletAddressForVault(vaultFactory.address, vaultCode, orderCode, feeCollectorCode, toJettonMinter.address, jettonWalletCodeCell);
+        const resVaultJetton = await vaultFactory.sendCreateVault(deployer.getSender(), GAS_VAULT_FACTORY_CREATE_VAULT + GAS_STORAGE, toJettonMinter.address, computedJetton.jettonWalletAddress, computedJetton.randomHash)
         // printTransactionFees(resVaultJetton.transactions, mapOpcode)
         expect(resVaultJetton.transactions).toHaveTransaction({
             from: deployer.address,
@@ -932,9 +980,9 @@ describe('VaultFactory', () => {
         // Create TON order with amount 1000
         const resCreateOrderTon = await vaultTon.sendCreateOrder(user1.getSender(), toNano(1000) + GAS_CREATE_ORDER_TON + GAS_EXCESS, {
             amount: toNano(1000),
-            priceRate: toNano(1),
+            priceRate: PRICE_PRECISION,
             oppositeVault: vaultJetton.address,
-            slippage: toNano(0.01),
+            slippage: SLIPPAGE_PRECISION / 100n,
             toJettonMinter: toJettonMinter.address,
             providerFee: deployer.address,
             feeNum: 5,
@@ -960,8 +1008,8 @@ describe('VaultFactory', () => {
             vault: vaultJetton.address,
             oppositeVault: vaultTon.address,
             owner: user2.address,
-            priceRate: toNano(1),
-            slippage: toNano(0.01),
+            priceRate: PRICE_PRECISION,
+            slippage: SLIPPAGE_PRECISION / 100n,
             toJettonMinter: null,
             forwardTonAmount: GAS_CREATE_ORDER_JETTON,
             providerFee: deployer.address,
@@ -1161,11 +1209,13 @@ describe('VaultFactory', () => {
 
     it("CreateVault -> Failed with not enough gas", async () => {
         // Send with gas less than GAS_VAULT_FACTORY_CREATE_VAULT + GAS_STORAGE
+        const computed = computeJettonWalletAddressForVault(vaultFactory.address, vaultCode, orderCode, feeCollectorCode, fromJettonMinter.address, jettonWalletCodeCell);
         const res = await vaultFactory.sendCreateVault(
             deployer.getSender(),
             GAS_VAULT_FACTORY_CREATE_VAULT + GAS_STORAGE - toNano(0.001),
-            jettonWalletCodeCell,
-            fromJettonMinter.address
+            fromJettonMinter.address,
+            computed.jettonWalletAddress,
+            computed.randomHash,
         );
         expect(res.transactions).toHaveTransaction({
             from: deployer.address,
@@ -1177,11 +1227,13 @@ describe('VaultFactory', () => {
 
     it("CreateVault -> Success with enough gas", async () => {
         // Send with gas >= GAS_VAULT_FACTORY_CREATE_VAULT + GAS_STORAGE
+        const computed = computeJettonWalletAddressForVault(vaultFactory.address, vaultCode, orderCode, feeCollectorCode, fromJettonMinter.address, jettonWalletCodeCell);
         const res = await vaultFactory.sendCreateVault(
             deployer.getSender(),
             GAS_VAULT_FACTORY_CREATE_VAULT + GAS_STORAGE + GAS_EXCESS,
-            jettonWalletCodeCell,
-            fromJettonMinter.address
+            fromJettonMinter.address,
+            computed.jettonWalletAddress,
+            computed.randomHash,
         );
         expect(res.transactions).toHaveTransaction({
             from: deployer.address,

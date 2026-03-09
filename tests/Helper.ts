@@ -2,7 +2,7 @@ import { Address, toNano } from "@ton/core";
 import { Blockchain, SendMessageResult } from "@ton/sandbox";
 import { flattenTransaction } from "@ton/test-utils";
 import { JettonWallet } from "../wrappers/JettonWallet";
-import { Vault } from "../wrappers/Vault";
+import { VaultJetton } from "../wrappers/VaultJetton";
 import { VaultTon } from "../wrappers/VaultTon";
 import { FeeCollector } from "../wrappers/MatcherFeeCollector";
 import { Order } from "../wrappers/Order";
@@ -120,7 +120,7 @@ export function getVaultWrapper(blockchain: Blockchain, trs: SendMessageResult) 
         const tx = flattenTransaction(e);
         return tx.op == 0x2717c4a2;
     });
-    const vault = blockchain.openContract(Vault.createFromAddress(flattenTransaction(vaultDeployTrs!).to!));
+    const vault = blockchain.openContract(VaultJetton.createFromAddress(flattenTransaction(vaultDeployTrs!).to!));
     
     return vault;
 }

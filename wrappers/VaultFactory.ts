@@ -38,7 +38,7 @@ export class VaultFactory implements Contract {
         });
     }
 
-    async sendCreateVault(provider: ContractProvider, via: Sender, value: bigint, jettonWalletCode: Cell | null, jettonMaster: Address | null, randomHash: bigint | null = null) {
+    async sendCreateVault(provider: ContractProvider, via: Sender, value: bigint, jettonMaster: Address | null, jettonWalletAddress: Address | null = null, randomHash: bigint | null = null) {
         if (randomHash == null) {
             randomHash = BigInt('0x' + randomBytes(32).toString('hex'))
         }
@@ -48,8 +48,8 @@ export class VaultFactory implements Contract {
             body: beginCell()
             .storeUint(0x64e90480, 32)
             .storeUint(randomHash, 256)
-            .storeMaybeRef(jettonWalletCode ? jettonWalletCode : null)
             .storeMaybeRef(jettonMaster ? beginCell().storeAddress(jettonMaster).endCell() : null)
+            .storeAddress(jettonWalletAddress)
             .endCell(),
         });
     }
