@@ -298,7 +298,7 @@ fun onInternalMessage(in: InMessage) {
             assert(in.senderAddress == storage.owner) throw ERR_INVALID_SENDER;
             
             var exchangeInfo = storage.exchangeInfo.load();
-            assert(exchangeInfo.amount > 0) throw ERR_AMOUNT_NOT_AVAILABLE;
+            assert((exchangeInfo.amount > 0) || (storage.closeFlag == false)) throw ERR_AMOUNT_NOT_AVAILABLE;
 
 
             storage.sendVaultCloseOrder(
@@ -356,8 +356,6 @@ fun onBouncedMessage(in: InMessageBounced) {
                 (richBounceMessage.computePhase == null)
                 ||
                 (richBounceMessage.exitCode == ERR_INVALID_SLIPPAGE)
-                ||
-                (richBounceMessage.exitCode == ERR_CLOSE_FLAG)
                 ) {
                 val body = beginCell().storeUint(0, 32).storeSlice("Penalty applied").endCell();
                 val zeroAddress = beginCell().storeUint(1, 1).storeUint(0, 256).storeUint(0, 10).endCell().beginParse().loadAddress();
