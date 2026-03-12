@@ -8,7 +8,7 @@ A decentralized order book system on the TON blockchain for peer-to-peer token e
 
 The smart contracts have been audited and verified. Full audit report is available here:
 
-**[Audit Report](https://t.me/TheOpenDevBlog/131)**
+**[Audit Report](https://t.me/TheOpenDevBlog/131)** | **[PDF](./open4dev-dex-audit.pdf)**
 
 ## Table of Contents
 
