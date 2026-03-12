@@ -358,8 +358,7 @@ fun onBouncedMessage(in: InMessageBounced) {
                 (richBounceMessage.exitCode == ERR_INVALID_SLIPPAGE)
                 ) {
                 val body = beginCell().storeUint(0, 32).storeSlice("Penalty applied").endCell();
-                val zeroAddress = beginCell().storeUint(1, 1).storeUint(0, 256).storeUint(0, 10).endCell().beginParse().loadAddress();
-                sendSimpleMessage(zeroAddress, 0, body, SEND_MODE_CARRY_ALL_REMAINING_MESSAGE_VALUE);
+                sendSimpleMessage(ZERO_ADDRESS, 0, body, SEND_MODE_CARRY_ALL_REMAINING_MESSAGE_VALUE);
                 return;
             };
             val body = beginCell().storeUint(OP_CODE_RETURN_MATCHER_FAILED, 32).endCell();
