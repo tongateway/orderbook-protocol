@@ -201,6 +201,7 @@ fun onInternalMessage(in: InMessage) {
         InitVault => {
             reserveToncoinsOnBalance(GAS_STORAGE, RESERVE_MODE_EXACT_AMOUNT);
             assert(in.senderAddress == storage.vault_factory) throw ERR_INVALID_SENDER;
+            assert(storage.jettonWalletAddress == null) throw ERR_VAULT_ALREADY_HAS_JETTON;
             val body = generateBodyWithComment("Vault Initialized");
             sendSimpleMessage(msg.creator, 0, body, SEND_MODE_CARRY_ALL_BALANCE);
             storage.jettonWalletAddress = msg.jettonWalletAddress;

@@ -144,6 +144,146 @@ describe('VaultJetton', () => {
     //     });
     // });
 
+    it('VaultJetton InitVault - Success', async () => {
+        const jettonWalletAddress = contractAddress(0, {
+            code: jettonWalletCodeCell,
+            data: beginCell()
+                .storeUint(0, 4)
+                .storeCoins(0)
+                .storeAddress(vaultJetton1.address)
+                .storeAddress(jettonMinter1.address)
+            .endCell()
+        });
+
+        const sendInitResult = await vaultJetton1.sendInitVault(mockVaultFactory.getSender(), GAS_STORAGE + GAS_EXCESS, {
+            creator: null,
+            jettonWalletAddress: jettonWalletAddress,
+        });
+
+        expect(sendInitResult.transactions).toHaveTransaction({
+            from: mockVaultFactory.address,
+            to: vaultJetton1.address,
+            deploy: true,
+            success: true,
+        });
+
+        // Verify jettonWalletAddress is set
+        const data = await vaultJetton1.getData();
+        expect(data.jettonWalletAddress?.toString()).toBe(jettonWalletAddress.toString());
+    });
+
+    it('VaultJetton InitVault - from non-factory should fail (ERR_INVALID_SENDER)', async () => {
+        const jettonWalletAddress = contractAddress(0, {
+            code: jettonWalletCodeCell,
+            data: beginCell()
+                .storeUint(0, 4)
+                .storeCoins(0)
+                .storeAddress(vaultJetton1.address)
+                .storeAddress(jettonMinter1.address)
+            .endCell()
+        });
+
+        const sendInitResult = await vaultJetton1.sendInitVault(deployer.getSender(), GAS_STORAGE + GAS_EXCESS, {
+            creator: null,
+            jettonWalletAddress: jettonWalletAddress,
+        });
+
+        expect(sendInitResult.transactions).toHaveTransaction({
+            from: deployer.address,
+            to: vaultJetton1.address,
+            success: false,
+            exitCode: 403, // ERR_INVALID_SENDER
+        });
+    });
+
+    it('VaultJetton InitVault - double init should fail (ERR_VAULT_ALREADY_HAS_JETTON)', async () => {
+        const jettonWalletAddress = contractAddress(0, {
+            code: jettonWalletCodeCell,
+            data: beginCell()
+                .storeUint(0, 4)
+                .storeCoins(0)
+                .storeAddress(vaultJetton1.address)
+                .storeAddress(jettonMinter1.address)
+            .endCell()
+        });
+
+        // First init - should succeed
+        const firstInitResult = await vaultJetton1.sendInitVault(mockVaultFactory.getSender(), GAS_STORAGE + GAS_EXCESS, {
+            creator: null,
+            jettonWalletAddress: jettonWalletAddress,
+        });
+
+        expect(firstInitResult.transactions).toHaveTransaction({
+            from: mockVaultFactory.address,
+            to: vaultJetton1.address,
+            success: true,
+        });
+
+        // Second init - should fail with ERR_VAULT_ALREADY_HAS_JETTON (432)
+        const secondInitResult = await vaultJetton1.sendInitVault(mockVaultFactory.getSender(), GAS_STORAGE + GAS_EXCESS, {
+            creator: null,
+            jettonWalletAddress: jettonWalletAddress,
+        });
+
+        expect(secondInitResult.transactions).toHaveTransaction({
+            from: mockVaultFactory.address,
+            to: vaultJetton1.address,
+            success: false,
+            exitCode: 432, // ERR_VAULT_ALREADY_HAS_JETTON
+        });
+    });
+
+    it('VaultJetton InitVault - double init with different jettonWalletAddress should fail (ERR_VAULT_ALREADY_HAS_JETTON)', async () => {
+        const jettonWalletAddress1 = contractAddress(0, {
+            code: jettonWalletCodeCell,
+            data: beginCell()
+                .storeUint(0, 4)
+                .storeCoins(0)
+                .storeAddress(vaultJetton1.address)
+                .storeAddress(jettonMinter1.address)
+            .endCell()
+        });
+
+        const jettonWalletAddress2 = contractAddress(0, {
+            code: jettonWalletCodeCell,
+            data: beginCell()
+                .storeUint(0, 4)
+                .storeCoins(0)
+                .storeAddress(vaultJetton1.address)
+                .storeAddress(jettonMinter2.address)
+            .endCell()
+        });
+
+        // First init with jettonWalletAddress1 - should succeed
+        const firstInitResult = await vaultJetton1.sendInitVault(mockVaultFactory.getSender(), GAS_STORAGE + GAS_EXCESS, {
+            creator: null,
+            jettonWalletAddress: jettonWalletAddress1,
+        });
+
+        expect(firstInitResult.transactions).toHaveTransaction({
+            from: mockVaultFactory.address,
+            to: vaultJetton1.address,
+            success: true,
+        });
+
+        // Second init with different jettonWalletAddress2 - should still fail
+        const secondInitResult = await vaultJetton1.sendInitVault(mockVaultFactory.getSender(), GAS_STORAGE + GAS_EXCESS, {
+            creator: null,
+            jettonWalletAddress: jettonWalletAddress2,
+        });
+
+        expect(secondInitResult.transactions).toHaveTransaction({
+            from: mockVaultFactory.address,
+            to: vaultJetton1.address,
+            success: false,
+            exitCode: 432, // ERR_VAULT_ALREADY_HAS_JETTON
+        });
+
+        // Verify jettonWalletAddress is still the original one
+        const data = await vaultJetton1.getData();
+        expect(data.jettonWalletAddress?.toString()).toBe(jettonWalletAddress1.toString());
+    });
+
     it("(Vault_V1)Jetton Transfer Notification(jetton1-jetton2)(createOrder) - Success", async () => {
         const mintJetton1Result = await jettonMinter1.sendMint(deployer.getSender(), user1.address, toNano(100), null, null, null, undefined, undefined);
         const jettonWallet1 = getJettonWalletWrapper(blockchain, mintJetton1Result, jettonMinter1.address);
