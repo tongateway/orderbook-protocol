@@ -5,14 +5,15 @@ import "utils/op_codes.tolk"
 import "utils/types.tolk"
 import "utils/messages.tolk"
 import "utils/fee_calc.tolk"
+import "utils/const"
 
 struct CodesInfo {
-    jettonWalletCode: cell?
     orderCode: cell
     feeCollectorCode: cell
 }
 
 struct Storage {
+    jettonWalletAddress: address?
     vault_factory: address
     codesInfo: Cell<CodesInfo>
     fromJetton: Cell<JettonInfo>?
@@ -47,6 +48,7 @@ struct ( 0x7362d09c ) JettonTransferNotification {
 
 struct ( 0x2717c4a2 ) InitVault {
     creator: address
+    jettonWalletAddress: address
 }
 
 struct (0xee83652a) WithDraw {
@@ -88,23 +90,6 @@ fun Storage.sendCreateOrder(mutate self, fromJetton: cell, toJetton: cell?, owne
     sendSimpleMessageToAutoDeploy(order, value, body, sendMode);
 }
 
-fun calculateJettonWallet(jettonWalletCode: cell, jettonMaster: address, owner: address): AutoDeployAddress {
-    var jettonWalletData: cell = beginCell()
-        .storeUint(0, 4)
-        .storeCoins(0)
-        .storeAddress(owner)
-        .storeAddress(jettonMaster)
-    .endCell();
-
-    var jettonWallet = AutoDeployAddress {
-        stateInit: {
-            code: jettonWalletCode,
-            data: jettonWalletData
-        }
-    };
-
-    return jettonWallet;
-}
 
 type AllowedMessage = VaultJettonTransfer | JettonTransferNotification | InitVault | WithDraw | CloseOrder
 
@@ -132,13 +117,6 @@ fun onInternalMessage(in: InMessage) {
             val feeInfo = msg.feeInfo.load();
             val fees = calculateFees(msg.amountTransfer, feeInfo);
             
-            var jettonWallet = calculateJettonWallet(
-                codesInfo.jettonWalletCode!,
-                storage.fromJetton!.load().jettonMinter,
-                contract.getAddress()
-            );
-
-
             if (fees.matcherFee > 0) {
                 sendFeeToCollector(contract.getAddress(), addresses.matcher, fees.matcherFee, codesInfo.feeCollectorCode, GAS_FEE_COLLECTOR_ADD_FEE, SEND_MODE_PAY_FEES_SEPARATELY);
             }
@@ -148,7 +126,7 @@ fun onInternalMessage(in: InMessage) {
 
             sendJettonTransfer(
                 0,
-                jettonWallet,
+                storage.jettonWalletAddress!,
                 fees.transferAmount,
                 addresses.counterparty,
                 addresses.matcher,
@@ -172,16 +150,9 @@ fun onInternalMessage(in: InMessage) {
             );
             assert(generatedOrder.calculateAddress() == in.senderAddress) throw ERR_INVALID_SENDER;
             
-            var jettonWallet = calculateJettonWallet(
-                codesInfo.jettonWalletCode!,
-                storage.fromJetton!.load().jettonMinter,
-                contract.getAddress()
-            );
-
-
             sendJettonTransfer(
                 0,
-                jettonWallet,
+                storage.jettonWalletAddress!,
                 msg.amountTransfer,
                 msg.orderOwner,
                 msg.orderOwner,
@@ -192,22 +163,24 @@ fun onInternalMessage(in: InMessage) {
             storage.save();
         }
         JettonTransferNotification => {
-            val codesInfo = storage.codesInfo.load();
-            var generatedJettonWallet = calculateJettonWallet(codesInfo.jettonWalletCode!, storage.fromJetton!.load().jettonMinter, contract.getAddress());
-
-            assert(generatedJettonWallet.calculateAddress() == in.senderAddress) throw ERR_INVALID_JETTON_WALLET;
+            assert(storage.jettonWalletAddress! == in.senderAddress) throw ERR_INVALID_JETTON_WALLET;
 
             if (
                 (in.valueCoins < GAS_CREATE_ORDER_JETTON)
                 ||
                 (msg.forward_payload == null)
                 ) {
-                sendJettonTransfer(0, generatedJettonWallet, msg.amount, msg.sender, msg.sender, 0, SEND_MODE_CARRY_ALL_REMAINING_MESSAGE_VALUE);
+                sendJettonTransfer(0, storage.jettonWalletAddress!, msg.amount, msg.sender, msg.sender, 0, SEND_MODE_CARRY_ALL_REMAINING_MESSAGE_VALUE);
                 return;
             }
+            var forwardPayload = msg.forward_payload!.load();
+            if (mulDivFloor(msg.amount, forwardPayload.priceRate, PRICE_PRECISION) < 1) {
+                sendJettonTransfer(0, storage.jettonWalletAddress!, msg.amount, msg.sender, msg.sender, 0, SEND_MODE_CARRY_ALL_REMAINING_MESSAGE_VALUE);
+                return;
+            }
+
             reserveToncoinsOnBalance(GAS_STORAGE, RESERVE_MODE_EXACT_AMOUNT);
 
-            var forwardPayload = msg.forward_payload!.load();
             
             storage.sendCreateOrder(
                 storage.fromJetton!, 
@@ -230,19 +203,15 @@ fun onInternalMessage(in: InMessage) {
             assert(in.senderAddress == storage.vault_factory) throw ERR_INVALID_SENDER;
             val body = generateBodyWithComment("Vault Initialized");
             sendSimpleMessage(msg.creator, 0, body, SEND_MODE_CARRY_ALL_BALANCE);
+            storage.jettonWalletAddress = msg.jettonWalletAddress;
+            storage.save();
         }
         WithDraw => {
             reserveToncoinsOnBalance(GAS_STORAGE, RESERVE_MODE_EXACT_AMOUNT);
             val codesInfo = storage.codesInfo.load();
             var feeCollector = generateFeeCollector(contract.getAddress(), msg.feeAddress, codesInfo.feeCollectorCode);
             assert(feeCollector.calculateAddress() == in.senderAddress) throw ERR_INVALID_SENDER;
-            
-            val jettonWallet = calculateJettonWallet(
-                codesInfo.jettonWalletCode!,
-                storage.fromJetton!.load().jettonMinter,
-                contract.getAddress()
-            );
-            sendJettonTransfer(0, jettonWallet, msg.amount, msg.feeAddress, msg.feeAddress, 0, SEND_MODE_CARRY_ALL_BALANCE);
+            sendJettonTransfer(0, storage.jettonWalletAddress!, msg.amount, msg.feeAddress, msg.feeAddress, 0, SEND_MODE_CARRY_ALL_BALANCE);
             storage.amount -= msg.amount;
             storage.save();
         }
@@ -252,12 +221,12 @@ fun onInternalMessage(in: InMessage) {
 get fun getData() {
     var storage = lazy Storage.fromCell(contract.getData());
 
-    return (storage.fromJetton, storage.randomHash, storage.vault_factory, storage.amount)
+    return (storage.jettonWalletAddress, storage.fromJetton, storage.randomHash, storage.vault_factory, storage.amount)
 }
 
 get fun getCodes() {
     var storage = lazy Storage.fromCell(contract.getData());
     val codesInfo = storage.codesInfo.load();
 
-    return (codesInfo.jettonWalletCode, codesInfo.orderCode, codesInfo.feeCollectorCode)
+    return (codesInfo.orderCode, codesInfo.feeCollectorCode)
 }

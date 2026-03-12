@@ -1,25 +1,7 @@
 import { Address, beginCell, Cell, Contract, contractAddress, ContractProvider, Sender, SendMode } from '@ton/core';
 
 
-// struct JettonInfo {
-//     jettonMinter: address
-// }
-
-// struct CodesInfo {
-//     jettonWalletCode: cell?
-//     orderCode: cell
-//     feeCollectorCode: cell
-// }
-
-// struct Storage {
-//     vault_factory: address
-//     codesInfo: Cell<CodesInfo>
-//     fromJetton: Cell<JettonInfo>?
-//     randomHash: uint256
-//     amount: uint128
-// }
 export type CodesInfo = {
-    jettonWalletCode: Cell;
     orderCode: Cell;
     feeCollectorCode: Cell;
 }
@@ -28,7 +10,7 @@ export type JettonInfo = {
     jettonMinter: Address;
 }
 
-export type VaultConfig = {
+export type VaultJettonConfig = {
     vaultFactory: Address;
     codesInfo: CodesInfo;
     fromJetton: JettonInfo;
@@ -36,12 +18,12 @@ export type VaultConfig = {
     amount: bigint;
 };
 
-export function vaultConfigToCell(config: VaultConfig): Cell {
+export function vaultJettonConfigToCell(config: VaultJettonConfig): Cell {
     return beginCell()
+        .storeAddress(null) // jettonWalletAddress = null (address?)
         .storeAddress(config.vaultFactory)
         .storeRef(
             beginCell()
-                .storeMaybeRef(config.codesInfo.jettonWalletCode)
                 .storeRef(config.codesInfo.orderCode)
                 .storeRef(config.codesInfo.feeCollectorCode)
             .endCell()
@@ -52,74 +34,32 @@ export function vaultConfigToCell(config: VaultConfig): Cell {
         .endCell();
 }
 
-export class Vault implements Contract {
+export class VaultJetton implements Contract {
     constructor(readonly address: Address, readonly init?: { code: Cell; data: Cell }) {}
 
     static createFromAddress(address: Address) {
-        return new Vault(address);
+        return new VaultJetton(address);
     }
 
-    static createFromConfig(config: VaultConfig, code: Cell, workchain = 0) {
-        const data = vaultConfigToCell(config);
+    static createFromConfig(config: VaultJettonConfig, code: Cell, workchain = 0) {
+        const data = vaultJettonConfigToCell(config);
         const init = { code, data };
-        return new Vault(contractAddress(workchain, init), init);
+        return new VaultJetton(contractAddress(workchain, init), init);
     }
 
     async sendDeploy(provider: ContractProvider, via: Sender, value: bigint) {
-        const comissionInfo = beginCell().store
-        
         await provider.internal(via, {
             value,
             sendMode: SendMode.PAY_GAS_SEPARATELY,
             body: beginCell()
             .storeUint(0x2717c4a2, 32)
-
-            .endCell(),
-        });
-    }
-
-    async sendCreateOrder(provider: ContractProvider, via: Sender, value: bigint, params: {
-        amount: bigint,
-        priceRate: bigint,
-        slippage: bigint, // uint30
-        toJettonMinter: Address,
-        providerFee: Address,
-        feeNum: number, // uint14
-        feeDenom: number, // uint14
-        matcherFeeNum: number, // uint14
-        matcherFeeDenom: number, // uint14
-        createdAt: number,
-        oppositeVault: Address,
-    }) {
-        await provider.internal(via, {
-            value,
-            sendMode: SendMode.PAY_GAS_SEPARATELY,
-            body: beginCell()
-            .storeUint(0xcbcd047e, 32)
-            .storeCoins(params.amount)
-            .storeRef(
-                beginCell()
-                    .storeAddress(params.toJettonMinter)
-                .endCell()
-            )
-            .storeCoins(params.priceRate)
-            .storeUint(params.slippage, 30)
-            .storeRef(
-                beginCell()
-                    .storeAddress(params.providerFee)
-                    .storeUint(params.feeNum, 14)
-                    .storeUint(params.feeDenom, 14)
-                    .storeUint(params.matcherFeeNum, 14)
-                    .storeUint(params.matcherFeeDenom, 14)
-                .endCell()
-            )
-            .storeUint(params.createdAt, 32)
             .endCell(),
         });
     }
 
     async sendInitVault(provider: ContractProvider, via: Sender, value: bigint, params: {
         creator: Address | null,
+        jettonWalletAddress: Address,
     }) {
         var creatorAddress: Address | null = params.creator;
         if (params.creator === null) {
@@ -130,7 +70,8 @@ export class Vault implements Contract {
             sendMode: SendMode.PAY_GAS_SEPARATELY,
             body: beginCell()
             .storeUint(0x2717c4a2, 32)
-            .storeAddress(params.creator)
+            .storeAddress(creatorAddress)
+            .storeAddress(params.jettonWalletAddress)
             .endCell(),
         });
     }
@@ -152,31 +93,6 @@ export class Vault implements Contract {
         amountTransfer: bigint,
         createdAtOrder: number,
     }) {
-
-        
-        // struct ( 0x12966c79 ) VaultJettonTransfer {
-        //     addresses: Cell<TransferAddresses>
-        //     toJetton: Cell<ToJettonInfo>?
-        //     amountTransfer: coins
-        //     createdAtOrder: uint32
-        //     feeInfo: Cell<FeeInfo>
-        // }
-        // struct FeeInfo {
-        //     provider: address
-        //     feeNum: uint14
-        //     feeDenom: uint14
-        //     matcherFeeNum: uint14
-        //     matcherFeeDenom: uint14
-        // }
-        // struct ToJettonInfo {
-        //     jettonMinter: address
-        // }
-        // struct TransferAddresses {
-        //     orderOwner: address
-        //     matcher: address
-        //     anotherOwnerOrder: address
-        // }
-
         const feeInfoCell = beginCell()
             .storeAddress(params.feeInfo.provider)
             .storeUint(params.feeInfo.feeNum, 14)
@@ -209,7 +125,7 @@ export class Vault implements Contract {
             value,
             sendMode: SendMode.PAY_GAS_SEPARATELY,
             body: bodyVaultJettonTransfer,
-        }); 
+        });
     }
 
     // Only for testing
@@ -222,18 +138,6 @@ export class Vault implements Contract {
         amountTransfer: bigint,
         createdAtOrder: number,
     }) {
-        
-        // struct ( 0xa597947e ) CloseOrder {
-        //     orderOwner: address
-        //     toJetton: Cell<ToJettonInfo>?
-        //     amountTransfer: coins
-        //     createdAtOrder: uint32
-        // }
-
-        // struct ToJettonInfo {
-        //     jettonMinter: address
-        // }
-
         let toJettonCell: Cell | null = null;
         if (params.toJetton.jettonMinter) {
             toJettonCell = beginCell()
@@ -249,7 +153,7 @@ export class Vault implements Contract {
             .storeCoins(params.amountTransfer)
             .storeUint(params.createdAtOrder, 32)
         .endCell();
-        
+
         await provider.internal(via, {
             value,
             sendMode: SendMode.PAY_GAS_SEPARATELY,
@@ -262,12 +166,6 @@ export class Vault implements Contract {
         feeAddress: Address,
         amount: bigint,
     }) {
-        
-        // struct (0xee83652a) WithDraw {
-        //     feeAddress: address
-        //     amount: coins
-        // }
-
         const bodyWithDraw = beginCell()
             .storeUint(0xee83652a, 32)
             .storeAddress(params.feeAddress)
@@ -284,7 +182,8 @@ export class Vault implements Contract {
     async getData(provider: ContractProvider) {
         const { stack } = await provider.get('getData', []);
         return {
-            jettonMaster: stack.readCell(),
+            jettonWalletAddress: stack.readAddressOpt(),
+            jettonMaster: stack.readCellOpt(),
             randomHash_hex: stack.readBigNumber().toString(16),
             vaultFactory: stack.readAddress(),
             amount: stack.readBigNumber(),
@@ -294,7 +193,6 @@ export class Vault implements Contract {
     async getCodes(provider: ContractProvider) {
         const { stack } = await provider.get('getCodes', []);
         return {
-            jettonWalletCode: stack.readCell(),
             orderCode: stack.readCell(),
             feeCollectorCode: stack.readCell(),
         };

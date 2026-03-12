@@ -38,7 +38,7 @@ fun sendBouncedMessage(dest: address, value: coins, body: cell, sendMode: int) {
 // Jetton transfer helper
 fun sendJettonTransfer(
     queryId: uint64,
-    fromJettonWallet: AutoDeployAddress,
+    fromJettonWallet: address,
     jettonAmount: coins,
     to: address,
     responseDestination: address,

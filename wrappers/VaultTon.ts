@@ -32,12 +32,10 @@ export function vaultTonConfigToCell(config: VaultTonConfig): Cell {
         .storeAddress(config.vaultFactory)
         .storeRef(
             beginCell()
-                .storeMaybeRef(null)
                 .storeRef(config.codesInfo.orderCode)
                 .storeRef(config.codesInfo.feeCollectorCode)
             .endCell()
             )
-        .storeMaybeRef(null)
         .storeUint(config.randomHash, 256)
         .storeCoins(config.amount)
         .endCell();

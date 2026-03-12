@@ -97,6 +97,7 @@ export function orderConfigToCell(config: OrderConfig): Cell {
         .storeMaybeRef(feeInfoCell)
         .storeRef(exchangeInfoCell)
         .storeUint(config.createdAt, 32)
+        .storeBit(false)
         .endCell();
 }
 

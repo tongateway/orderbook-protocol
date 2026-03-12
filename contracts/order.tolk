@@ -5,8 +5,8 @@ import "utils/op_codes.tolk"
 import "utils/types.tolk"
 import "utils/fee_calc.tolk"
 import "utils/messages.tolk"
+import "utils/const"
 
-const SLIPPAGE_PRECISION = 1000000000; // 1e9 = 100%
 
 struct ExchangeInfo {
     from: Cell<JettonInfo>?
@@ -23,6 +23,7 @@ struct Storage {
     feeInfo: Cell<FeeInfo>?
     exchangeInfo: Cell<ExchangeInfo>
     createdAt: uint32
+    closeFlag: bool
 }
 
 struct MatchExchangeInfo {
@@ -86,7 +87,7 @@ struct ( 0x12966c79 ) VaultTransferJetton {
 
 // Simplified slippage check - returns true if within acceptable range
 fun isWithinSlippage(actual: coins, reference: coins, slippage: uint30): bool {
-    val invActual = mulDivFloor(ton("1"), ton("1"), actual);
+    val invActual = mulDivFloor(PRICE_PRECISION, PRICE_PRECISION, actual);
     val lower = mulDivFloor(reference, SLIPPAGE_PRECISION - slippage, SLIPPAGE_PRECISION);
     val upper = mulDivFloor(reference, SLIPPAGE_PRECISION + slippage, SLIPPAGE_PRECISION);
     return (invActual >= lower) && (invActual <= upper);
@@ -150,6 +151,7 @@ fun onInternalMessage(in: InMessage) {
     match (msg) {
         MatchOrder => {
             assert(in.valueCoins >= GAS_ORDER_FULL_MATCH) throw ERR_INSUFFICIENT_GAS;
+            assert(storage.closeFlag == false) throw ERR_CLOSE_FLAG;
             var exchangeInfo = storage.exchangeInfo.load();
             assert(exchangeInfo.amount > 0) throw ERR_AMOUNT_NOT_AVAILABLE;
             assert(msg.amount <= exchangeInfo.amount) throw ERR_INVALID_AMOUNT;
@@ -187,6 +189,7 @@ fun onInternalMessage(in: InMessage) {
             storage.save();
         }
         InternalMatchOrder => {
+            assert(storage.closeFlag == false) throw ERR_CLOSE_FLAG;
             var exchangeInfo = storage.exchangeInfo.load();
             var anotherOrder = generateOrder(
                 storage.oppositeVault,
@@ -207,16 +210,19 @@ fun onInternalMessage(in: InMessage) {
             val myRate = addFeesToRate(exchangeInfo.priceRate, feeInfo);
 
             assert(
-                (exchangeInfo.amount > 0) &&
+                (exchangeInfo.amount > 0)
+            ) throw ERR_AMOUNT_NOT_AVAILABLE;
+
+            assert(
                 isWithinSlippage(matchRate, exchangeInfo.priceRate, exchangeInfo.slippage) &&
                 isWithinSlippage(myRate, matchExchangeInfo.priceRate, matchExchangeInfo.slippage)
             ) throw ERR_INVALID_SLIPPAGE;
             
-            var anotherGetAmount = mulDivFloor(matchExchangeInfo.amount, matchExchangeInfo.priceRate, ton("1"));
+            var anotherGetAmount = mulDivFloor(matchExchangeInfo.amount, matchExchangeInfo.priceRate, PRICE_PRECISION);
             if (anotherGetAmount > exchangeInfo.amount) {
                 anotherGetAmount = exchangeInfo.amount;
             }
-            var getAmount = mulDivFloor(anotherGetAmount, ton("1"), matchExchangeInfo.priceRate);
+            var getAmount = mulDivFloor(anotherGetAmount, PRICE_PRECISION, matchExchangeInfo.priceRate);
 
             if (anotherGetAmount == exchangeInfo.amount) {
                 reserveToncoinsOnBalance(GAS_MIN_ORDER_STORAGE, RESERVE_MODE_EXACT_AMOUNT);
@@ -292,7 +298,7 @@ fun onInternalMessage(in: InMessage) {
             assert(in.senderAddress == storage.owner) throw ERR_INVALID_SENDER;
             
             var exchangeInfo = storage.exchangeInfo.load();
-            assert(exchangeInfo.amount > 0) throw ERR_AMOUNT_NOT_AVAILABLE;
+            assert((exchangeInfo.amount > 0) || (storage.closeFlag == false)) throw ERR_AMOUNT_NOT_AVAILABLE;
 
 
             storage.sendVaultCloseOrder(
@@ -304,6 +310,7 @@ fun onInternalMessage(in: InMessage) {
 
             exchangeInfo.amount = 0;
             storage.exchangeInfo = exchangeInfo.toCell();
+            storage.closeFlag = true;
             storage.save();
         }
         InitOrder => {
@@ -345,6 +352,15 @@ fun onBouncedMessage(in: InMessageBounced) {
             storageExchangeInfo.amount += msgExchangeInfo.amount;
             storage.exchangeInfo = storageExchangeInfo.toCell();
             storage.save();
+            if (
+                (richBounceMessage.computePhase == null)
+                ||
+                (richBounceMessage.exitCode == ERR_INVALID_SLIPPAGE)
+                ) {
+                val body = beginCell().storeUint(0, 32).storeSlice("Penalty applied").endCell();
+                sendSimpleMessage(ZERO_ADDRESS, 0, body, SEND_MODE_CARRY_ALL_REMAINING_MESSAGE_VALUE);
+                return;
+            };
             val body = beginCell().storeUint(OP_CODE_RETURN_MATCHER_FAILED, 32).endCell();
             sendSimpleMessage(msg.matcher, 0, body, SEND_MODE_CARRY_ALL_REMAINING_MESSAGE_VALUE);
             return;   
