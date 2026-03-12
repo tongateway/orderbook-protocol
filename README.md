@@ -2,8 +2,17 @@
 
 A decentralized order book system on the TON blockchain for peer-to-peer token exchanges (jetton ↔ jetton, TON ↔ jetton) with slippage protection, fee management, and order matching capabilities.
 
+## Audit
+
+**Status: Passed ✅**
+
+The smart contracts have been audited and verified. Full audit report is available here:
+
+**[Audit Report](https://t.me/TheOpenDevBlog/131)**
+
 ## Table of Contents
 
+- [Audit](#audit)
 - [Project Structure](#project-structure)
 - [Architecture](#architecture)
 - [Core Contracts](#core-contracts)
@@ -344,7 +353,7 @@ npx jest --runInBand    # sequential (recommended — avoids compilation timeout
 npx blueprint test      # or via blueprint
 ```
 
-**Test suites** (89 tests across 5 suites):
+**Test suites** (93 tests across 5 suites):
 
 | Suite | File | Coverage |
 |-------|------|----------|
@@ -369,8 +378,8 @@ npx blueprint test      # or via blueprint
 
 | Vault Type | Mainnet Address |
 |------------|-----------------|
-| VaultFactory with VaultJetton (V3) | `EQCfvfFIEQ7cGWAq5_8M-O9sn0VOByVbSj--upPXI0WpVYW0` |
-| VaultFactory with VaultTon | `EQDTC1IWHkpPxhlQxQPVqRoy1PC2vIllD2O6MY1IHRqJoquX` |
+| VaultFactory with VaultJetton | `EQBcZQhXBU9GfDGLjo5tBKFpnq2tmLEBNLpS8ldqAunaDQUa` |
+| VaultFactory with VaultTon | `EQB20cDxfCIfIw4B4XOqNPAF9pDxheBUbNYUjCYzakbMdMMl` |
 
 #### Supported Tokens
 
@@ -378,15 +387,19 @@ npx blueprint test      # or via blueprint
 
 | Property | Value |
 |----------|-------|
-| **Vault Address** | `EQCEa1vAUaoMn8tGgo-uGRr4pgaM-pWltf0LVsr3MoOExcHo` |
+| **Vault Address** | _Created via TON VaultFactory_ |
 
 ##### Jettons
 
 | Token | Jetton Address | Vault Address |
 |-------|---------------|---------------|
-| NOT | `EQAvlWFDxGF2lXm67y4yzC17wYKD9A0guwPkMs1gOsM__NOT` | `EQCCKmiaKRAOI1rUIEo1367M8lrOsvc8qacrJt2j8NzLcEj_` |
-| BUILD | `EQBYnUrIlwBrWqp_rl-VxeSBvTR2VmTfC4ManQ657n_BUILD` | `EQDIaPKF40ww9w1kpIyg30NFvYFWCwgNUo1RZxMv7YvYd_Pt` |
-| USDT | `EQCxE6mUtQJKFnGfaROTKOt1lZbDiiX1kCixRv7Nw2Id_sDs` | `EQDR_mQPUSf4Z55gnmqabL8mEp4tl83h4_GDKzgDB0SGOAvb` |
+| BUILD | `EQBYnUrIlwBrWqp_rl-VxeSBvTR2VmTfC4ManQ657n_BUILD` | `EQDJ-N9sbbh2vNmbJ9DANEWpHdZqW2y8qAAnoBS5rY9fVdLO` |
+| cbBTC | `EQDhyPzbIjJT_WnY3gGprjSYUK9fiGMjWMezxO8MZiUdfb_B` | `EQCYdHD4Pwz5ZtDlyCmSc5XjnfefXeAK2TE1Vz356xr6ILSZ` |
+| DOGS | `EQCvxJy4eG8hyHBFsZ7eePxrRsUQSFE_jpptRAYBmcG_DOGS` | `EQCzqK8_LNpqyXviutwVJUhw30FcAs6YL8HO9cMNCEaAybpt` |
+| NOT | `EQAvlWFDxGF2lXm67y4yzC17wYKD9A0guwPkMs1gOsM__NOT` | `EQD7vaWSbY38DqQ0zY2hNvagO2M-AuL7InUHN4_x2ThceN6J` |
+| PX | `EQB420yQsZobGcy0VYDfSKHpG2QQlw-j1f_tPu1J488I__PX` | `EQA6kzh2-YZbJa5L9PUu7dDCQDs52-uVQDxBIXFFp6b0ATmZ` |
+| USDT | `EQCxE6mUtQJKFnGfaROTKOt1lZbDiiX1kCixRv7Nw2Id_sDs` | `EQBrozHGTEwumr5ND62CpUXqmfYyi1UucbIj-15ZJnlFLe9U` |
+| XAUT | `EQA1R_LuQCLHlMgOo1S4G7Y7W1cd0FrAkbA10Zq7rddKxi9k` | `EQA9cFoL4hcjOsMTYHHxG0hNyGoikG11oabAQuVQwRKFUhq5` |
 
 ### Testnet
 
