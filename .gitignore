@@ -24,3 +24,15 @@ Session.vim
 .helix/
 
 TEST_CASES.md
+
+# Environment files
+.env
+.env.*
+.env.local
+.env.production
+
+# Blueprint snapshots
+.snapshot/
+
+# Claude Code
+.claude/
